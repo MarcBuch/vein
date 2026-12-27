@@ -2,16 +2,31 @@
 
 A small, predictable app launcher for macOS, written in [Blood](https://github.com/anomalyco/blood).
 
-```sh
-./build.sh && open build/Vein.app
-```
-
-Press Option-Space, type, press Enter. Arrow keys move, Escape or clicking elsewhere closes, and
-Cmd-Q in the panel quits Vein. To use Cmd-Space, free it in your other launcher first, then:
+Install (builds, copies to `/Applications/Vein.app` and starts it as the launchd job `local.vein`):
 
 ```sh
-open build/Vein.app --args --hotkey cmd-space
+./install.sh
 ```
+
+Press the hotkey (Cmd-Space by default), type, press Enter. Arrow keys move, Escape or clicking
+elsewhere closes, and Cmd-Q in the panel quits Vein. After Cmd-Q, start it again with:
+
+```sh
+launchctl kickstart gui/$(id -u)/local.vein
+```
+
+To choose another hotkey, run `./install.sh opt-space` or `./install.sh ctrl-space`. To use
+Cmd-Space, free it in your other launcher first.
+
+To uninstall:
+
+```sh
+launchctl bootout gui/$(id -u)/local.vein
+rm ~/Library/LaunchAgents/local.vein.plist
+rm -rf /Applications/Vein.app
+```
+
+Your picks stay in `~/Library/Application Support/Vein`. Delete that folder too to remove them.
 
 **Order:** the app you taught it, then whole name, start of name, start of a word, initials (`vsc`),
 part of the name, scattered letters. Ties go to the shorter name, then the alphabet. Picking the
