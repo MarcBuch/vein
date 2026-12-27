@@ -1,14 +1,22 @@
 /// Vein: a hotkey, a panel and your apps. `vein` stays running and waits for the hotkey.
 ///
-///     vein                    run; Option-Space opens the panel, Cmd-Q in the panel quits
+///     vein                    run; Option-Space opens the panel, Option-V opens the clipboard
+///                             history, Cmd-Q in the panel quits
 ///     vein --hotkey cmd-space use another hotkey: opt-space, cmd-space or ctrl-space
+///     vein --clip-hotkey opt-v  the clipboard hotkey: opt-v, cmd-shift-v, ctrl-v or off. Off, or
+///                             taken by another app, means no clipboard history at all this run
 ///     vein --timing           also print how long each summon and keystroke took
 ///     vein --bench            measure without opening a window
 ///     vein --bench-live       open and close the real panel ten times, print timings and quit
 ///     vein --shot FILE QUERY  draw the panel for QUERY into a PNG
+///     vein --shot-clips FILE QUERY  the same for clipboard mode, from made-up sample entries
 namespace vein
 
 const SPACE_KEY: u32 = 49
+const V_KEY: u32 = 9
+/// How often the clipboard is checked for a new copy: a change count read, not the contents.
+const POLL_MS: u64 = 500
+const POLL_NS: u64 = 500_000_000
 const EVENTS: u64 = 32
 
 priv fn no_event() -> ui.engine.HostEvent {
@@ -32,6 +40,58 @@ priv fn save_picks(home: str, p: Picks) needs { std.sys.Fs } fails { std.sys.IoE
     let dir = store_dir(home)
     std.sys.Fs.make_dir_all(dir)?
     std.sys.Fs.write_atomic("${dir}/picks.tsv", std.bytes.of_str(p.to_text()).view_of())?
+}
+
+priv fn clips_path(home: str) -> str { "${store_dir(home)}/clips.sealed" }
+
+priv fn now_secs() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+/// The clipboard watcher: which pasteboard ("" is the general one; tests name a private one),
+/// the last change count seen, and when to look next.
+priv struct Watch { board: str, seen: i64, next_ns: u64 }
+
+priv fn board_change(board: str) -> i64 needs { NativeSys } {
+    if board.is_empty() { clip_change() } else { clip_change_in(board) }
+}
+
+priv fn board_read(board: str) -> Option<str> needs { NativeSys } {
+    if board.is_empty() { clip_read() } else { clip_read_in(board) }
+}
+
+priv fn board_write(board: str, text: str) -> i64 needs { NativeSys } {
+    if board.is_empty() { clip_write(text) } else { clip_write_in(board, text) }
+}
+
+/// Records the clipboard if it changed since the last look, as copied from the app in front now.
+/// True if the history changed. Contents are read only after the change count moved.
+priv fn capture(mut s: State, mut w: Watch) -> bool needs { NativeSys, std.sys.Clock } {
+    let n = board_change(w.board)
+    if n == w.seen { return false }
+    w.seen = n
+    let .Some(text) = board_read(w.board) else { return false }
+    s.now = now_secs()
+    s.record(text, front_app(), s.now)
+}
+
+/// Puts `text` on the clipboard for the app that has the keyboard next. A copy made since the last
+/// look is recorded first, because this replaces it. The new change count is taken as seen, so
+/// our own write isn't recorded again as copied from another app. False if the write failed.
+priv fn put_back(mut s: State, mut w: Watch, text: str) -> bool needs { NativeSys, std.sys.Clock } {
+    let _ = capture(mut s, mut w)
+    let after = board_write(w.board, text)
+    if after < 0 { return false }
+    w.seen = after
+    true
+}
+
+/// Saves the history if it changed. An unwritable file is reported without contents and tried
+/// again at the next change.
+priv fn save_history(home: str, s: State) needs { std.sys.Fs, std.sys.Stdio, NativeSys } {
+    let key: Vec<u8> = []
+    let ok = try { std.sys.Fs.make_dir_all(store_dir(home))?; true } catch { std.sys.IoError { .. } => false }
+    if !ok || !save_clips(clips_path(home), key, s.clips) {
+        std.sys.Stdio.eprintln("vein: could not save the clipboard history")
+    }
 }
 
 /// Starts or switches to the app. The shell exits at once and macOS's `open` finishes on its own,
@@ -64,8 +124,18 @@ priv fn paint(s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.Wind
     }
 }
 
-priv fn run(home: str, mods: ui.Mods, timing: bool, presses: u64) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
+/// What the command line chose.
+@derive(Copy)
+priv struct Opts {
+    mods: ui.Mods
+    /// `.None` is `--clip-hotkey off`.
+    clip_mods: Option<ui.Mods>
+    timing: bool
+    presses: u64
+}
+
+priv fn run(home: str, o: Opts) -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, NativeSys }
 {
     let sh = ui.Window.open(W, H, "Vein", .Dark, .FloatingPanel { start_hidden: true })
     if !sh.is_open() {
@@ -74,25 +144,49 @@ priv fn run(home: str, mods: ui.Mods, timing: bool, presses: u64) -> u8
     }
     defer sh.close()
     let _ = sh.set_dock_icon_visible(false)
-    if !sh.register_hotkey(HOTKEY_ID, SPACE_KEY, mods) {
+    // Both hotkeys first: loading the history can wait on a keychain prompt.
+    if !sh.register_hotkey(HOTKEY_ID, SPACE_KEY, o.mods) {
         std.sys.Stdio.eprintln("vein: another app already uses this hotkey")
         return 3
+    }
+    // The benchmark never touches the clipboard. Without a clipboard hotkey there is no way to
+    // see the history, so then nothing is recorded either.
+    let clips_on = false
+    if o.presses == 0 {
+        if o.clip_mods is .Some(m) {
+            clips_on = sh.register_hotkey(CLIP_HOTKEY_ID, V_KEY, m)
+            if !clips_on { std.sys.Stdio.eprintln("vein: another app already uses the clipboard hotkey, so there is no clipboard history this time") }
+        }
+    }
+    let history = Clips {}
+    let can_save_clips = false
+    if clips_on {
+        let key: Vec<u8> = []
+        if load_clips(clips_path(home), key) is .Some(c) {
+            history = move c
+            can_save_clips = true
+        } else {
+            std.sys.Stdio.eprintln("vein: can't read clips.sealed, so the clipboard history is kept in memory for this run only")
+        }
+        stay_ready()
     }
     let loaded = load_picks(home)
     let can_save = loaded is .Some(_)
     if !can_save { std.sys.Stdio.eprintln("vein: can't read picks.tsv, so new picks won't be saved") }
-    let s = State { apps: installed(home), picks: loaded ?? Picks {} }
+    let s = State { apps: installed(home), picks: loaded ?? Picks {}, clips: move history }
     s.refresh()
     let w = ui.Scene.open<Msg>(128, W, H)
     defer w.close()
     w.prefer(.Instant)
-    // The first frame declares the hotkey binding and warms up fonts while still hidden.
+    // The first frame declares the hotkey bindings and warms up fonts while still hidden.
     paint(s, mut sh, mut w)
     let shown = false
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EVENTS, no_event())
     let next_press = std.sys.Clock.now() + 1_000_000_000
     let live: Vec<u64> = []
-    let left = presses
+    let left = o.presses
+    // Whatever is on the clipboard now was not copied while Vein ran: it is not recorded.
+    let watch = Watch { board: "", seen: if clips_on { clip_change() } else { 0 }, next_ns: std.sys.Clock.now() + POLL_NS }
     loop {
         for i in 0..EVENTS { ev.set(i, no_event()) }
         if left > 0 && std.sys.Clock.now() >= next_press {
@@ -101,12 +195,17 @@ priv fn run(home: str, mods: ui.Mods, timing: bool, presses: u64) -> u8
             let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, HOTKEY_ID.to_i32(), 0)
             if left == 0 { report("live summon", move live); return 0 }
         }
-        let wait: u64 = if left > 0 { 8 } else if !shown { 60_000 } else if w.wants_frame() { 8 } else { 250 }
+        let wait: u64 = if left > 0 { 8 } else if !shown { if clips_on { POLL_MS } else { 60_000 } } else if w.wants_frame() { 8 } else { 250 }
+        s.now = now_secs()
         let alive = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, EVENTS)
             sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, draw, on)
         }
-        if !alive { return 0 }
+        if !alive {
+            // Cmd-Q or a closed window: don't lose a change that isn't saved yet.
+            if clips_on && s.dirty && can_save_clips { save_history(home, s) }
+            return 0
+        }
         let key_ns: u64 = 0
         let hot_ns: u64 = 0
         for i in 0..EVENTS {
@@ -126,9 +225,24 @@ priv fn run(home: str, mods: ui.Mods, timing: bool, presses: u64) -> u8
             }
             s.launch = .None
         }
+        if clips_on {
+            if std.sys.Clock.now() >= watch.next_ns {
+                watch.next_ns = std.sys.Clock.now() + POLL_NS
+                if capture(mut s, mut watch) && shown { w.invalidate() }
+            }
+            if s.copy is .Some(text) {
+                if !put_back(mut s, mut watch, text) { std.sys.Stdio.eprintln("vein: could not put the text on the clipboard") }
+                s.copy = .None
+            }
+            if s.dirty {
+                s.dirty = false
+                if can_save_clips { save_history(home, s) }
+            }
+        }
         if s.open && !shown {
             // Rescanning here means a just-installed app is there, and rows can't move once shown.
-            s.apps = installed(home)
+            if s.mode is .Apps { s.apps = installed(home) }
+            if clips_on { let _ = capture(mut s, mut watch) }
             s.refresh()
             w.invalidate()
             paint(s, mut sh, mut w)
@@ -137,12 +251,12 @@ priv fn run(home: str, mods: ui.Mods, timing: bool, presses: u64) -> u8
             shown = true
             if hot_ns > 0 {
                 let took = std.sys.Clock.now().saturating_sub(hot_ns)
-                if timing { std.sys.Stdio.eprintln("summon ${ms(took)}, has keyboard: ${sh.panel_has_key_focus()}") }
+                if o.timing { std.sys.Stdio.eprintln("summon ${ms(took)}, has keyboard: ${sh.panel_has_key_focus()}") }
                 live.push(took)
             }
         } else if shown {
             paint(s, mut sh, mut w)
-            if timing && key_ns > 0 { std.sys.Stdio.eprintln("key ${ms(std.sys.Clock.now().saturating_sub(key_ns))}") }
+            if o.timing && key_ns > 0 { std.sys.Stdio.eprintln("key ${ms(std.sys.Clock.now().saturating_sub(key_ns))}") }
         }
     }
 }
@@ -165,6 +279,45 @@ priv fn shot(home: str, file: str, query: str) -> u8 needs { ui.WindowHost, std.
     let (sh, w, s) = offscreen(home)
     defer sh.close()
     defer w.close()
+    ui.dispatch_with(mut w, mut s, .Type(query.clone()), draw, on)
+    paint_offscreen(s, mut sh, mut w)
+    if sh.screenshot(file) { 0 } else { 1 }
+}
+
+/// Made-up entries for `--shot-clips`; the real clipboard is never read.
+priv fn sample_clips(now: i64) -> Clips {
+    let c = Clips {}
+    let rows: [(str, str, i64)] = [
+        ("ssh deploy@staging.example.com -p 2222", "Terminal", 4500),
+        ("The quick brown fox jumps over the lazy dog, then keeps running through the meadow until the whole sentence is far too long for one row", "Notes", 3900),
+        ("https://example.com/docs/getting-started#install", "Safari", 3000),
+        ("func render(items []Item) string {\n\tvar b strings.Builder\n\treturn b.String()\n}", "Code", 1200),
+        ("Meeting moved to Thursday, 14:30, room 2.04", "Mail", 600),
+        ("4111 1111 1111 1111 is a test card number, not a real one", "", 180),
+        ("   indented\n\n   text with blank lines   ", "TextEdit", 90),
+        ("Grüße aus Köln, 日本語のテキスト, and an emoji 🚀", "Messages", 45),
+        ("git rebase --onto main feature~3 feature", "Terminal", 20),
+        ("Invoice 2026-0042, total EUR 1,280.00", "Preview", 12),
+        ("hello@example.com", "Contacts", 5),
+        ("lorem ipsum dolor sit amet", "Notes", 1)
+    ]
+    // Oldest first, so the newest ends up on top.
+    for r in rows {
+        let _ = c.add(r.0, r.1, now - r.2)
+    }
+    c
+}
+
+/// Draws clipboard mode for `query` from `sample_clips` into a PNG.
+priv fn shot_clips(file: str, query: str) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(W, H, "Vein", .Dark, .Headless {})
+    let w = ui.Scene.open<Msg>(128, W, H)
+    defer sh.close()
+    defer w.close()
+    w.prefer(.Instant)
+    let now: i64 = 1_800_000_000
+    let s = State { clips: sample_clips(now), now }
+    ui.dispatch_with(mut w, mut s, .SummonClips, draw, on)
     ui.dispatch_with(mut w, mut s, .Type(query.clone()), draw, on)
     paint_offscreen(s, mut sh, mut w)
     if sh.screenshot(file) { 0 } else { 1 }
@@ -206,33 +359,42 @@ priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio,
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, NativeSys } {
         let args = std.os.args()
-        let mods = ui.Mods { opt: true }
-        let timing = false
+        let o = Opts { mods: ui.Mods { opt: true }, clip_mods: .Some(ui.Mods { opt: true }), timing: false, presses: 0 }
         let home = home()
         let i: u64 = 0
         while i < args.len() {
             let left = args.len() - i - 1
             if args[i] == "--bench" { return bench(home) }
-            if args[i] == "--bench-live" { return run(home, mods, true, 21) }
+            if args[i] == "--bench-live" { o.presses = 21; o.timing = true; return run(home, o) }
             if args[i] == "--shot" && left >= 2 { return shot(home, args[i + 1], args[i + 2]) }
+            if args[i] == "--shot-clips" && left >= 2 { return shot_clips(args[i + 1], args[i + 2]) }
             if args[i] == "--timing" {
-                timing = true
+                o.timing = true
             } else if args[i] == "--hotkey" && left >= 1 {
                 i += 1
                 match args[i] {
-                    "opt-space" => mods = ui.Mods { opt: true }
-                    "cmd-space" => mods = ui.Mods { cmd: true }
-                    "ctrl-space" => mods = ui.Mods { ctrl: true }
+                    "opt-space" => o.mods = ui.Mods { opt: true }
+                    "cmd-space" => o.mods = ui.Mods { cmd: true }
+                    "ctrl-space" => o.mods = ui.Mods { ctrl: true }
                     _ => { std.sys.Stdio.eprintln("vein: use opt-space, cmd-space or ctrl-space"); return 1 }
                 }
+            } else if args[i] == "--clip-hotkey" && left >= 1 {
+                i += 1
+                match args[i] {
+                    "opt-v" => o.clip_mods = .Some(ui.Mods { opt: true })
+                    "cmd-shift-v" => o.clip_mods = .Some(ui.Mods { cmd: true, shift: true })
+                    "ctrl-v" => o.clip_mods = .Some(ui.Mods { ctrl: true })
+                    "off" => o.clip_mods = .None
+                    _ => { std.sys.Stdio.eprintln("vein: use opt-v, cmd-shift-v, ctrl-v or off"); return 1 }
+                }
             } else {
-                std.sys.Stdio.eprintln("usage: vein [--hotkey opt-space|cmd-space|ctrl-space] [--timing] | --bench | --bench-live | --shot FILE QUERY")
+                std.sys.Stdio.eprintln("usage: vein [--hotkey opt-space|cmd-space|ctrl-space] [--clip-hotkey opt-v|cmd-shift-v|ctrl-v|off] [--timing] | --bench | --bench-live | --shot FILE QUERY | --shot-clips FILE QUERY")
                 return 1
             }
             i += 1
         }
-        run(home, mods, timing, 0)
+        run(home, o)
     }
 }

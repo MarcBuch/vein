@@ -1,0 +1,219 @@
+namespace vein
+
+priv fn history(n: u64) -> Clips {
+    let c = Clips {}
+    for i in 0..n { let _ = c.add("clip ${i}", "App${i % 3}", 100 + i.to_i64()) }
+    c
+}
+
+priv fn pressed(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key, mods }, draw, on)
+}
+
+priv fn tap(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) { pressed(mut w, mut s, key, ui.Mods {}) }
+
+priv fn typed(mut w: ui.Scene<Msg>, mut s: State, text: str) {
+    for c in text.chars() { tap(mut w, mut s, .Char { ch: c }) }
+}
+
+priv fn opened_clips(n: u64) -> (ui.Scene<Msg>, State) {
+    let s = State { apps: some_apps(), clips: history(n), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    (move w, move s)
+}
+
+priv fn clip_texts(s: State) -> str {
+    let out: Vec<str> = []
+    for k in s.clips.items { out.push(k.text.clone()) }
+    std.text.join(out, "|")
+}
+
+test "each hotkey opens its mode, closes its own mode and switches from the other" {
+    let s = State { apps: some_apps(), clips: history(3), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert s.open && s.mode is .Apps
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert s.open && s.mode is .Clips
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert s.open && s.mode is .Apps
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert !s.open
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert s.open && s.mode is .Clips
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert !s.open
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert s.open && s.mode is .Clips
+}
+
+test "every opening or switch starts with an empty query" {
+    let (w, s) = opened_clips(5)
+    typed(mut w, mut s, "clip 3")
+    assert s.query == "clip 3" && s.hits.len() == 1
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert s.mode is .Apps && s.query.is_empty()
+    typed(mut w, mut s, "s")
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert s.mode is .Clips && s.query.is_empty() && s.hits.len() == 5
+    typed(mut w, mut s, "2")
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert !s.open
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert s.open && s.query.is_empty() && s.hits.len() == 5
+}
+
+test "clipboard mode lists newest first and filters as you type, also by app" {
+    let (w, s) = opened_clips(6)
+    assert s.hits.len() == 6 && s.clips.items[s.hits[0]].text == "clip 5"
+    typed(mut w, mut s, "clip 1")
+    assert s.hits.len() == 2 && s.clips.items[s.hits[0]].text == "clip 4" && s.clips.items[s.hits[1]].text == "clip 1"
+    tap(mut w, mut s, .Escape)
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    typed(mut w, mut s, "app2")
+    assert s.hits.len() == 2 && s.clips.items[s.hits[0]].text == "clip 5" && s.clips.items[s.hits[1]].text == "clip 2"
+    typed(mut w, mut s, "x")
+    assert s.hits.is_empty()
+    tap(mut w, mut s, .Enter)
+    assert s.open && s.copy is .None
+}
+
+test "app mode is unchanged: no clips, Cmd-Backspace edits the field" {
+    let s = State { apps: some_apps(), clips: history(3), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "sa")
+    assert s.query == "sa" && s.hits.len() > 0
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.query.is_empty() && s.clips.items.len() == 3 && !s.dirty
+}
+
+test "Down past the last visible row scrolls, up scrolls back, and every clip is reachable" {
+    let (w, s) = opened_clips(20)
+    assert s.sel == 0 && s.top == 0
+    for _ in 0..7u64 { tap(mut w, mut s, .Down) }
+    assert s.sel == 7 && s.top == 0
+    tap(mut w, mut s, .Down)
+    assert s.sel == 8 && s.top == 1
+    for _ in 0..11u64 { tap(mut w, mut s, .Down) }
+    assert s.sel == 19 && s.top == 12
+    tap(mut w, mut s, .Down)
+    assert s.sel == 19 && s.top == 12
+    for _ in 0..7u64 { tap(mut w, mut s, .Up) }
+    assert s.sel == 12 && s.top == 12
+    tap(mut w, mut s, .Up)
+    assert s.sel == 11 && s.top == 11
+    for _ in 0..20u64 { tap(mut w, mut s, .Up) }
+    assert s.sel == 0 && s.top == 0
+    for _ in 0..13u64 { tap(mut w, mut s, .Down) }
+    tap(mut w, mut s, .Enter)
+    assert s.copy == .Some("clip 6")
+}
+
+test "typing resets the scroll to the top" {
+    let (w, s) = opened_clips(20)
+    for _ in 0..12u64 { tap(mut w, mut s, .Down) }
+    assert s.top == 5
+    typed(mut w, mut s, "clip")
+    assert s.sel == 0 && s.top == 0 && s.hits.len() == 20
+}
+
+test "Cmd-Backspace deletes the selected clip and not text in the field" {
+    let (w, s) = opened_clips(5)
+    typed(mut w, mut s, "clip")
+    tap(mut w, mut s, .Down)
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.query == "clip"
+    assert clip_texts(s) == "clip 4|clip 2|clip 1|clip 0"
+    assert s.dirty && s.hits.len() == 4
+}
+
+test "after a delete the selection stays in place, or moves to the last row" {
+    let (w, s) = opened_clips(5)
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Down)
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert clip_texts(s) == "clip 4|clip 3|clip 1|clip 0" && s.sel == 2
+    assert s.clips.items[s.hits[s.sel]].text == "clip 1"
+    tap(mut w, mut s, .Down)
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert clip_texts(s) == "clip 4|clip 3|clip 1" && s.sel == 2
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.sel == 1 && s.clips.items[s.hits[s.sel]].text == "clip 3"
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.clips.items.is_empty() && s.hits.is_empty() && s.sel == 0
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.open && s.clips.items.is_empty()
+}
+
+test "deleting in a scrolled list keeps the window full and the selection visible" {
+    let (w, s) = opened_clips(10)
+    for _ in 0..9u64 { tap(mut w, mut s, .Down) }
+    assert s.sel == 9 && s.top == 2
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.hits.len() == 9 && s.sel == 8 && s.top == 1
+    for _ in 0..8u64 { tap(mut w, mut s, .Up) }
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.hits.len() == 8 && s.sel == 0 && s.top == 0
+}
+
+test "deleting from a filtered list removes that clip and not the one at the same position" {
+    let (w, s) = opened_clips(6)
+    typed(mut w, mut s, "app1")
+    assert s.hits.len() == 2
+    tap(mut w, mut s, .Down)
+    pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
+    assert clip_texts(s) == "clip 5|clip 4|clip 3|clip 2|clip 0"
+    assert s.hits.len() == 1 && s.sel == 0 && s.clips.items[s.hits[0]].text == "clip 4"
+}
+
+test "Enter and click reuse a clip: it is requested for the clipboard, moves to the top and the panel closes" {
+    let (w, s) = opened_clips(4)
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Enter)
+    assert !s.open && s.copy == .Some("clip 1") && s.dirty
+    assert clip_texts(s) == "clip 1|clip 3|clip 2|clip 0"
+    assert s.clips.items[0].app == "App1" && s.clips.items[0].at == 1000
+    s.copy = .None
+    s.dirty = false
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    assert s.open && s.query.is_empty() && s.sel == 0
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, draw, on)
+    ui.dispatch_with(mut w, mut s, .Open(3), draw, on)
+    assert !s.open && s.copy == .Some("clip 0") && s.dirty
+    assert clip_texts(s) == "clip 0|clip 1|clip 3|clip 2"
+    assert s.launch is .None
+}
+
+test "reusing a clip twice in the same second changes nothing the second time" {
+    let (w, s) = opened_clips(2)
+    tap(mut w, mut s, .Enter)
+    assert s.copy == .Some("clip 1") && s.clips.items[0].at == 1000
+    s.dirty = false
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    tap(mut w, mut s, .Enter)
+    assert s.copy == .Some("clip 1") && !s.dirty && s.clips.items.len() == 2
+}
+
+test "a new copy while the panel is open keeps the same clip selected" {
+    let (w, s) = opened_clips(5)
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Down)
+    assert s.clips.items[s.hits[s.sel]].text == "clip 2"
+    assert s.record("fresh", "Safari", 1001)
+    assert !s.record(" \n", "Safari", 1001)
+    assert s.hits.len() == 6 && s.sel == 3 && s.clips.items[s.hits[s.sel]].text == "clip 2"
+    assert s.dirty
+    let s2 = State { apps: some_apps(), clips: history(2) }
+    assert s2.record("x", "", 5) && s2.hits.is_empty()
+}
+
+test "the clipboard row shows one line of text, then the app and age" {
+    assert clip_line("  first\n\tsecond   third", 64) == "first second third"
+    assert clip_age(1000, 1000 - 7200) == "2h"
+}

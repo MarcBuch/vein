@@ -90,7 +90,7 @@ test "remove and clear" {
     assert c.remove(1)
     assert c.items.len() == 2
     assert c.items[1].text == "plain"
-    c.clear()
+    clear_clips(mut c)
     assert c.items.is_empty()
     assert !c.remove(0)
 }
@@ -277,7 +277,7 @@ test "the lowercase cache follows add, dedupe, remove, clear, limits and loading
     for i in 0..c.items.len() { assert c.lower[i] == std.text.lower(c.items[i].text) }
     let .Some(d) = Clips.from_bytes(c.to_bytes()) else { assert false; return }
     assert d.lower == c.lower
-    c.clear()
+    clear_clips(mut c)
     assert c.lower.is_empty()
 }
 

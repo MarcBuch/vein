@@ -1,0 +1,88 @@
+// Private pasteboards only: never the general clipboard.
+namespace vein
+
+priv fn fresh_board(tag: str) -> str { "vein.test.capture.${tag}.${std.perf.now_ns()}" }
+
+priv fn first_texts(s: State) -> str {
+    let out: Vec<str> = []
+    for k in s.clips.items { out.push(k.text.clone()) }
+    std.text.join(out, "|")
+}
+
+test "only copies made after Vein started are recorded, and only when the count moved" {
+    provide { std.sys.Host, NativeSys } {
+        let b = fresh_board("a")
+        defer clip_release_in(b)
+        let _ = clip_write_in(b, "copied before Vein started")
+        let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
+        let s = State { clips: Clips {} }
+        assert !capture(mut s, mut w)
+        assert s.clips.items.is_empty() && !s.dirty
+        let _ = clip_write_in(b, "first copy")
+        assert capture(mut s, mut w) && s.dirty
+        assert first_texts(s) == "first copy"
+        s.dirty = false
+        assert !capture(mut s, mut w)
+        assert !s.dirty
+        // The same text copied again counts as a change: it moves up with the new time.
+        let _ = clip_write_in(b, "second")
+        assert capture(mut s, mut w)
+        assert first_texts(s) == "second|first copy"
+        let _ = clip_write_in(b, "first copy")
+        assert capture(mut s, mut w)
+        assert first_texts(s) == "first copy|second"
+    }
+}
+
+test "private and empty copies are not recorded" {
+    provide { std.sys.Host, NativeSys } {
+        let b = fresh_board("p")
+        defer clip_release_in(b)
+        let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
+        let s = State { clips: Clips {} }
+        let _ = clip_write_marked_in(b, Marked { text: "password", kind: "org.nspasteboard.ConcealedType", data: "x" })
+        assert !capture(mut s, mut w)
+        let _ = clip_write_in(b, "   \n")
+        assert !capture(mut s, mut w)
+        assert s.clips.items.is_empty() && !s.dirty
+    }
+}
+
+test "Vein's own write is not recorded again, and the reused clip moves to the top" {
+    provide { std.sys.Host, NativeSys } {
+        let b = fresh_board("w")
+        defer clip_release_in(b)
+        let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
+        let s = State { clips: Clips {}, now: 500 }
+        let _ = clip_write_in(b, "one")
+        assert capture(mut s, mut w)
+        let _ = clip_write_in(b, "two")
+        assert capture(mut s, mut w)
+        assert first_texts(s) == "two|one"
+        // The user reuses "one": the panel moves it up and asks for it to be put on the clipboard.
+        let sc = ui.Scene.open<Msg>(128, W, H)
+        ui.dispatch_with(mut sc, mut s, .SummonClips, draw, on)
+        ui.dispatch_with(mut sc, mut s, .Open(1), draw, on)
+        assert first_texts(s) == "one|two" && s.copy == .Some("one")
+        assert put_back(mut s, mut w, "one")
+        assert clip_read_in(b) == .Some("one")
+        assert w.seen == clip_change_in(b)
+        s.dirty = false
+        assert !capture(mut s, mut w)
+        assert !s.dirty
+    }
+}
+
+test "a copy made just before Vein writes is recorded first, not lost" {
+    provide { std.sys.Host, NativeSys } {
+        let b = fresh_board("l")
+        defer clip_release_in(b)
+        let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
+        let s = State { clips: Clips {} }
+        let _ = clip_write_in(b, "copied in between")
+        assert put_back(mut s, mut w, "chosen")
+        assert first_texts(s) == "copied in between"
+        assert clip_read_in(b) == .Some("chosen")
+        assert !capture(mut s, mut w)
+    }
+}

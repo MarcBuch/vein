@@ -1,0 +1,42 @@
+/// Loading and saving the clipboard history as one sealed file. The key is a 32-byte master key
+/// for tests; empty means the one in the login keychain.
+namespace vein
+
+/// File mode 0600: only the owner can read it.
+priv const CLIPS_MODE: u32 = 384u32
+
+priv fn seal_for(key: [u8], data: [u8]) -> Option<Vec<u8>> needs { NativeSys } {
+    if key.is_empty() { seal(data) } else { seal_with(key, data) }
+}
+
+priv fn unseal_for(key: [u8], data: [u8]) -> Option<Vec<u8>> needs { NativeSys } {
+    if key.is_empty() { unseal(data) } else { unseal_with(key, data) }
+}
+
+/// The history in the file at `path`: empty when there is no file yet (a normal first run), and
+/// `.None` when the file is there but can't be read, unsealed or parsed, so the caller keeps the
+/// history in memory and never overwrites it.
+pub fn load_clips(path: str, key: [u8]) -> Option<Clips> needs { std.sys.Fs, NativeSys } {
+    let sealed = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { return .Some(Clips {}) } else { return .None }
+    }
+    let .Some(plain) = unseal_for(key, sealed.view_of()) else { return .None }
+    Clips.from_bytes(plain.view_of())
+}
+
+/// Seals `c` and replaces the file at `path` in one step, readable by the owner only. False when
+/// sealing or writing failed; the old file is then left as it was. Nothing is written unsealed.
+pub fn save_clips(path: str, key: [u8], c: Clips) -> bool needs { std.sys.Fs, NativeSys } {
+    let .Some(sealed) = seal_for(key, c.to_bytes().view_of()) else { return false }
+    let staged = std.sys.AtomicFile.create(path, CLIPS_MODE) catch { std.sys.IoError { .. } => return false }
+    let failed = try {
+        std.sys.AtomicFile.write_all(staged, sealed.view_of())?
+        false
+    } catch { std.sys.IoError { .. } => true }
+    if failed {
+        std.sys.AtomicFile.abort(move staged)
+        return false
+    }
+    let done = try { std.sys.AtomicFile.commit(move staged)?; true } catch { std.sys.IoError { .. } => false }
+    done
+}

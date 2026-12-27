@@ -18,6 +18,39 @@ launchctl kickstart gui/$(id -u)/local.vein
 To choose another hotkey, run `./install.sh opt-space` or `./install.sh ctrl-space`. To use
 Cmd-Space, free it in your other launcher first.
 
+## Clipboard history
+
+Option-V opens the same panel on what you copied, newest first. Type to search the text and the
+app name. Enter or a click puts that text on the clipboard and closes the panel; then press Cmd-V
+in the app you were in (Vein doesn't type for you). Cmd-Backspace deletes the selected entry.
+Down past the eighth row scrolls; every entry is reachable. Each row shows one line of the text,
+then the app it came from and its age.
+
+In the panel, a mode's hotkey closes the panel if that mode is open, and the other mode's hotkey
+switches to it. Every opening starts with an empty search.
+
+Choose the hotkey with `--clip-hotkey opt-v|cmd-shift-v|ctrl-v|off` (the default is `opt-v`). If
+another app already has it, Vein says so and carries on as a launcher with no clipboard history.
+`off` does the same on purpose: with no hotkey there is no way to see the history, so nothing is
+recorded.
+
+**What is recorded:** plain text only, checked about twice a second while Vein runs; what was on
+the clipboard when Vein started is not recorded. Entries up to 100,000 bytes each, at most 200
+entries and 2 MB in all; the oldest go first. Copying the same text again moves it to the top.
+Skipped: copies the source app marked private (password managers, concealed or transient
+copies), copied files, images, empty or blank text. The source app is whichever app is in front
+when Vein notices the copy.
+
+**Where it is stored:** `~/Library/Application Support/Vein/clips.sealed`, readable only by you.
+The file is encrypted and authenticated (AES-256 and HMAC-SHA256); the key is kept in your login
+keychain as "Vein Clipboard", so macOS may ask once to allow it. Nothing is ever written
+unencrypted, and clipboard contents are never printed or logged. If the file can't be read or
+decrypted, Vein keeps the history in memory for that run, says so, and leaves the file alone.
+
+**To delete it:** quit Vein and remove the file (`rm ~/Library/Application\ Support/Vein/clips.sealed`),
+or delete the whole Vein folder. Delete the "Vein Clipboard" keychain item as well to drop the
+key. Cmd-Backspace in the panel removes one entry.
+
 To uninstall:
 
 ```sh
@@ -26,7 +59,8 @@ rm ~/Library/LaunchAgents/local.vein.plist
 rm -rf /Applications/Vein.app
 ```
 
-Your picks stay in `~/Library/Application Support/Vein`. Delete that folder too to remove them.
+Your picks and clipboard history stay in `~/Library/Application Support/Vein`. Delete that folder
+too to remove them.
 
 **Order:** the app you taught it, then whole name, start of name, start of a word, initials (`vsc`),
 part of the name, scattered letters. Ties go to the shorter name, then the alphabet. Picking the
@@ -41,7 +75,11 @@ Vein makes no network requests.
 | `rank.blood` | matching and order |
 | `picks.blood` | learning and recent apps |
 | `apps.blood` | finding installed apps |
-| `panel.blood` | what the panel shows and what keys do |
-| `main.blood` | hotkey, window, launching, benchmarks |
+| `panel.blood` | what the panel shows and what keys do, in both modes |
+| `clips.blood` | clipboard history: adding, searching, the saved format |
+| `clipstore.blood` | sealing and writing `clips.sealed`, and reading it back |
+| `native.blood`, `native/` | clipboard, frontmost app and encryption through macOS |
+| `main.blood` | hotkeys, window, clipboard watching, launching, benchmarks |
 
-`blood test` runs the tests. `build/Vein.app/Contents/MacOS/vein --bench-live` times the real panel.
+`blood test` runs the tests. `vein --shot-clips FILE QUERY` draws clipboard mode from made-up
+entries into a PNG. `build/Vein.app/Contents/MacOS/vein --bench-live` times the real panel.

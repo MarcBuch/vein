@@ -1,0 +1,116 @@
+// Files only in a fresh temporary directory, and explicit keys: never the keychain or the real
+// Application Support folder.
+namespace vein
+
+priv fn test_key(fill: u8) -> Vec<u8> {
+    let k: Vec<u8> = []
+    for _ in 0..32 { k.push(fill) }
+    k
+}
+
+priv fn secret_history() -> Clips {
+    let c = Clips {}
+    let _ = c.add("hunter2-correct-horse", "Notes", 50)
+    let _ = c.add("second 🚀\nline", "", 60)
+    c
+}
+
+priv fn contains_bytes(hay: [u8], needle: str) -> bool {
+    let n = std.bytes.of_str(needle)
+    if n.len() > hay.len() { return false }
+    for i in 0..hay.len() - n.len() + 1 {
+        let hit = true
+        for j in 0..n.len() { if hay[i + j] != n[j] { hit = false; break } }
+        if hit { return true }
+    }
+    false
+}
+
+test "no file is a normal first run: an empty history that can be saved" {
+    provide { std.sys.Host, NativeSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("clips.sealed")?
+        let got = load_clips(path, test_key(1))
+        assert got is .Some(_) && (got ?? Clips {}).items.is_empty()
+    }
+}
+
+test "saving then loading gives the same history, sealed, readable by the owner only" {
+    provide { std.sys.Host, NativeSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("clips.sealed")?
+        let key = test_key(7)
+        assert save_clips(path, key, secret_history())
+        let back = load_clips(path, key) ?? Clips {}
+        assert back.to_bytes() == secret_history().to_bytes()
+        assert back.items.len() == 2 && back.items[0].text == "second 🚀\nline" && back.items[1].app == "Notes"
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+        assert bytes.len() > 40
+        assert !contains_bytes(bytes.view_of(), "hunter2") && !contains_bytes(bytes.view_of(), "Notes")
+        let st = std.sys.Fs.stat(path)?
+        assert (st.mode.to_u32() & 0o777u32) == 0o600u32
+        // Saving again replaces the file and leaves no staging file behind.
+        let _ = back.add("third", "Safari", 70)
+        assert save_clips(path, key, back)
+        assert (load_clips(path, key) ?? Clips {}).items.len() == 3
+        let names = std.sys.Fs.list(dir.path()) catch { std.sys.IoError { .. } => [] }
+        assert names.len() == 1
+    }
+}
+
+test "a file that can't be read, unsealed or parsed gives none, and loading never touches it" {
+    provide { std.sys.Host, NativeSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("clips.sealed")?
+        let key = test_key(3)
+        assert save_clips(path, key, secret_history())
+        let good = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+        // Another key.
+        assert load_clips(path, test_key(4)) is .None
+        // Cut short, flipped bit, and plain garbage.
+        let cut: Vec<u8> = []
+        for i in 0..good.len() - 5 { cut.push(good[i]) }
+        let flipped: Vec<u8> = []
+        for i in 0..good.len() { flipped.push(if i == 30 { good[i] ^ 1u8 } else { good[i] }) }
+        let bads: Vec<Vec<u8>> = [cut, flipped, std.bytes.of_str("not sealed at all, just text"), []]
+        for bad in bads {
+            std.sys.Fs.write(path, bad)?
+            assert load_clips(path, key) is .None
+            let after = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+            assert after == bad
+        }
+        // Sealed fine but not a history.
+        let odd = seal_with(key, std.bytes.of_str("hello").view_of()) ?? []
+        std.sys.Fs.write(path, odd)?
+        assert load_clips(path, key) is .None
+        // A directory where the file should be is unreadable, not "missing".
+        let sub = dir.join("sub")?
+        std.sys.Fs.make_dir_all(sub)?
+        assert load_clips(sub, key) is .None
+    }
+}
+
+test "if sealing fails nothing is written, and a failed write leaves the old file" {
+    provide { std.sys.Host, NativeSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("clips.sealed")?
+        // A key of the wrong length can't seal: no file, not even a plaintext one.
+        let short: Vec<u8> = [1u8, 2u8, 3u8]
+        assert !save_clips(path, short, secret_history())
+        assert !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true })
+        assert (std.sys.Fs.list(dir.path())?).len() == 0
+        // A folder that doesn't exist can't be written to.
+        let key = test_key(9)
+        let nowhere = dir.join("missing/clips.sealed")?
+        assert !save_clips(nowhere, key, secret_history())
+        // An existing file survives a failed seal.
+        assert save_clips(path, key, secret_history())
+        let before = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+        assert !save_clips(path, short, Clips {})
+        assert (std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }) == before
+    }
+}

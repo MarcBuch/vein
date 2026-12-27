@@ -42,7 +42,7 @@ priv fn named(board: str) -> bool { !board.is_empty() && board.len() <= 256u64 }
 pub fn clip_change() -> i64 needs { NativeSys } { NativeSys.clip_change("") }
 
 /// The change count of a named private pasteboard, or -1 for a refused name (empty or system).
-pub fn clip_change_in(board: str) -> i64 needs { NativeSys } {
+priv fn clip_change_in(board: str) -> i64 needs { NativeSys } {
     if !named(board) { return -1 }
     NativeSys.clip_change(board)
 }
@@ -63,7 +63,7 @@ priv fn read_board(board: str) -> Option<str> needs { NativeSys } {
 pub fn clip_read() -> Option<str> needs { NativeSys } { read_board("") }
 
 /// Like `clip_read` for a named private pasteboard; `.None` for a refused name.
-pub fn clip_read_in(board: str) -> Option<str> needs { NativeSys } {
+priv fn clip_read_in(board: str) -> Option<str> needs { NativeSys } {
     if !named(board) { return .None }
     read_board(board)
 }
@@ -72,20 +72,24 @@ pub fn clip_read_in(board: str) -> Option<str> needs { NativeSys } {
 pub fn clip_write(text: str) -> i64 needs { NativeSys } { NativeSys.clip_write("", text) }
 
 /// Like `clip_write` for a named private pasteboard (-1 for a refused name).
-pub fn clip_write_in(board: str, text: str) -> i64 needs { NativeSys } {
+priv fn clip_write_in(board: str, text: str) -> i64 needs { NativeSys } {
     if !named(board) { return -1 }
     NativeSys.clip_write(board, text)
 }
 
-/// Tests: writes `text` plus a second item of pasteboard type `kind` holding `data` (for example
-/// "org.nspasteboard.ConcealedType") to a named private pasteboard. Never the general one.
-pub fn clip_write_marked_in(board: str, text: str, kind: str, data: str) -> i64 needs { NativeSys } {
+/// What a marked test write puts on the pasteboard: the text plus a second item of type `kind`.
+priv struct Marked { text: str, kind: str, data: str }
+
+/// Tests: writes `item.text` plus a second item of pasteboard type `item.kind` holding `item.data`
+/// (for example "org.nspasteboard.ConcealedType") to a named private pasteboard. Never the
+/// general one.
+priv fn clip_write_marked_in(board: str, item: Marked) -> i64 needs { NativeSys } {
     if !named(board) { return -1 }
-    NativeSys.clip_write_marked(board, text, kind, data)
+    NativeSys.clip_write_marked(board, item.text, item.kind, item.data)
 }
 
 /// Tests: releases a named private pasteboard.
-pub fn clip_release_in(board: str) needs { NativeSys } {
+priv fn clip_release_in(board: str) needs { NativeSys } {
     if named(board) { let _ = NativeSys.clip_release(board) }
 }
 

@@ -72,7 +72,8 @@ pub fn Clips.remove(mut c: Clips, index: u64) -> bool {
     true
 }
 
-pub fn Clips.clear(mut c: Clips) {
+/// Test helper: empties the history.
+priv fn clear_clips(mut c: Clips) {
     c.items.clear()
     c.lower.clear()
 }
