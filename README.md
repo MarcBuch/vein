@@ -1,10 +1,12 @@
+
+
+
+
 # Vein
 
 A small, predictable launcher for apps and clipboard history on macOS, written in [Blood](https://github.com/anomalyco/blood).
 
-[![Vein's panel with "ca" typed: a list of apps from Calendar to Screen Sharing, with the matched letters marked in red](docs/search.png)](docs/demo.mp4)
-
-[Watch the demo](docs/demo.mp4) (18 seconds, with made-up clips).
+https://github.com/user-attachments/assets/c49f4295-9f83-4d0c-aa96-9208b69563bf
 
 Install (builds, copies to `/Applications/Vein.app` and starts it as the launchd job `local.vein`):
 
