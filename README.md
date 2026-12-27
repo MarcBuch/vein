@@ -2,6 +2,10 @@
 
 A small, predictable launcher for apps and clipboard history on macOS, written in [Blood](https://github.com/anomalyco/blood).
 
+[![Vein's panel with "ca" typed: a list of apps from Calendar to Screen Sharing, with the matched letters marked in red](docs/search.png)](docs/demo.mp4)
+
+[Watch the demo](docs/demo.mp4) (18 seconds, with made-up clips).
+
 Install (builds, copies to `/Applications/Vein.app` and starts it as the launchd job `local.vein`):
 
 ```sh
@@ -32,6 +36,8 @@ and Escape closes only the menu. Two of its actions also have keys that work wit
 The panel follows the light or dark appearance of the Mac each time it opens. The drop on the
 "Nothing matches" screen moves, unless Reduce Motion is on in the Accessibility settings.
 
+<img src="docs/nothing-matches.png" width="480" alt="The &quot;Nothing matches&quot; screen: a red drop drawn in text characters">
+
 Enter starts the app through macOS directly (no shell) and brings it to the front. If macOS
 refuses, Vein prints the reason to stderr. The list of apps is read again at a summon only if one
 of the folders it came from changed (an app installed, removed or renamed in `/Applications`,
@@ -44,6 +50,8 @@ To choose another hotkey, run `./install.sh opt-space` or `./install.sh ctrl-spa
 Cmd-Space, free it in your other launcher first.
 
 ## Clipboard history
+
+<img src="docs/clipboard.png" width="640" alt="Clipboard mode with made-up clips, newest first; the selected one shows five lines of code">
 
 Option-V opens the same panel on only what you copied, newest first. Type to search the text and
 the app name. Enter or a click puts that text on the clipboard and closes the panel; then press
@@ -123,5 +131,8 @@ start other programs through Blood. The compiler enforces most of this through `
 `vein --shot-clips FILE QUERY` draws clipboard mode. `--light`, `--down N` (press Down N times) and
 `--menu` (open the actions menu) go before either.
 
-Clips are set in [OpenMono](https://github.com/anomalyco/openmono), which is part of the app. It is
-under the SIL Open Font License 1.1, in `assets/fonts/OFL.txt`.
+## Licence
+
+Vein is under the [MIT License](LICENSE). Clips are set in
+[OpenMono](https://github.com/anomalyco/openmono), which is part of the app. It is under the SIL
+Open Font License 1.1, in [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt).
