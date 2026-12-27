@@ -15,7 +15,7 @@ priv fn mtime_of(dir: str) -> i64 needs { std.sys.Fs } {
 
 /// Adds the apps in `dir`. A folder that is missing or unreadable has none to offer. The folder's
 /// time is taken before it is listed, so a change made meanwhile shows up as stale next time.
-priv fn add_dir(mut out: Vec<App>, mut seen: Vec<Seen>, dir: str, depth: u64) needs { std.sys.Fs } {
+priv fn add_dir(mut out: Vec<panel.App>, mut seen: Vec<Seen>, dir: str, depth: u64) needs { std.sys.Fs } {
     seen.push(Seen { dir: dir.clone(), mtime: mtime_of(dir) })
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
     for e in entries {
@@ -23,7 +23,7 @@ priv fn add_dir(mut out: Vec<App>, mut seen: Vec<Seen>, dir: str, depth: u64) ne
         let path = "${dir}/${e.name}"
         if e.name.ends_with(".app") {
             let name = e.name[0..e.name.len() - 4].clone()
-            out.push(App.new(name, path))
+            out.push(panel.App.new(name, path))
         } else if depth > 0 && e.kind is .Dir {
             add_dir(mut out, mut seen, path, depth - 1)
         }
@@ -41,22 +41,22 @@ priv fn roots(home: str) -> Vec<Root> {
 }
 
 /// Every app under `roots`, with the folders it listed recorded in `seen` (replacing what was there).
-priv fn scan(roots: Vec<Root>, mut seen: Vec<Seen>) -> Vec<App> needs { std.sys.Fs } {
-    let out: Vec<App> = []
+priv fn scan(roots: Vec<Root>, mut seen: Vec<Seen>) -> Vec<panel.App> needs { std.sys.Fs } {
+    let out: Vec<panel.App> = []
     seen.clear()
     for r in roots { add_dir(mut out, mut seen, r.path, r.depth) }
     let finder = "/System/Library/CoreServices/Finder.app"
-    if std.sys.Fs.exists(finder) catch { std.sys.IoError { .. } => false } { out.push(App.new("Finder", finder)) }
+    if std.sys.Fs.exists(finder) catch { std.sys.IoError { .. } => false } { out.push(panel.App.new("Finder", finder)) }
     out
 }
 
 /// Every app in the usual folders, and one folder deeper for ones like Utilities. `seen` gets the
 /// folders that were listed, for `changed`.
-pub fn installed_seen(home: str, mut seen: Vec<Seen>) -> Vec<App> needs { std.sys.Fs } {
+pub fn installed_seen(home: str, mut seen: Vec<Seen>) -> Vec<panel.App> needs { std.sys.Fs } {
     scan(roots(home), mut seen)
 }
 
-pub fn installed(home: str) -> Vec<App> needs { std.sys.Fs } {
+pub fn installed(home: str) -> Vec<panel.App> needs { std.sys.Fs } {
     let seen: Vec<Seen> = []
     installed_seen(home, mut seen)
 }

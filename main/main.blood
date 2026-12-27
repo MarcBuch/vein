@@ -28,15 +28,15 @@ priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
 priv fn store_dir(home: str) -> str { "${home}/Library/Application Support/Vein" }
 
 /// `.None` when the file is there but can't be read, so the caller doesn't overwrite it.
-priv fn load_picks(home: str) -> Option<Picks> needs { std.sys.Fs } {
+priv fn load_picks(home: str) -> Option<panel.Picks> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("${store_dir(home)}/picks.tsv") catch {
-        std.sys.IoError { kind, .. } => if kind is .NotFound { return .Some(Picks {}) } else { return .None }
+        std.sys.IoError { kind, .. } => if kind is .NotFound { return .Some(panel.Picks {}) } else { return .None }
         std.Malformed { .. } => return .None
     }
-    .Some(Picks.from_text(text))
+    .Some(panel.Picks.from_text(text))
 }
 
-priv fn save_picks(home: str, p: Picks) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn save_picks(home: str, p: panel.Picks) needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = store_dir(home)
     std.sys.Fs.make_dir_all(dir)?
     std.sys.Fs.write_atomic("${dir}/picks.tsv", std.bytes.of_str(p.to_text()).view_of())?
@@ -64,7 +64,7 @@ priv fn board_write(board: str, text: str) -> i64 needs { NativeSys } {
 
 /// Records the clipboard if it changed since the last look, as copied from the app in front now.
 /// True if the history changed. Contents are read only after the change count moved.
-priv fn capture(mut s: State, mut w: Watch) -> bool needs { NativeSys, std.sys.Clock } {
+priv fn capture(mut s: panel.State, mut w: Watch) -> bool needs { NativeSys, std.sys.Clock } {
     let n = board_change(w.board)
     if n == w.seen { return false }
     w.seen = n
@@ -76,7 +76,7 @@ priv fn capture(mut s: State, mut w: Watch) -> bool needs { NativeSys, std.sys.C
 /// Puts `text` on the clipboard for the app that has the keyboard next. A copy made since the last
 /// look is recorded first, because this replaces it. The new change count is taken as seen, so
 /// our own write isn't recorded again as copied from another app. False if the write failed.
-priv fn put_back(mut s: State, mut w: Watch, text: str) -> bool needs { NativeSys, std.sys.Clock } {
+priv fn put_back(mut s: panel.State, mut w: Watch, text: str) -> bool needs { NativeSys, std.sys.Clock } {
     let _ = capture(mut s, mut w)
     let after = board_write(w.board, text)
     if after < 0 { return false }
@@ -86,7 +86,7 @@ priv fn put_back(mut s: State, mut w: Watch, text: str) -> bool needs { NativeSy
 
 /// Saves the history if it changed. An unwritable file is reported without contents and tried
 /// again at the next change.
-priv fn save_history(home: str, s: State) needs { std.sys.Fs, std.sys.Stdio, NativeSys } {
+priv fn save_history(home: str, s: panel.State) needs { std.sys.Fs, std.sys.Stdio, NativeSys } {
     let key: Vec<u8> = []
     let ok = try { std.sys.Fs.make_dir_all(store_dir(home))?; true } catch { std.sys.IoError { .. } => false }
     if !ok || !save_clips(clips_path(home), key, s.clips) {
@@ -98,8 +98,8 @@ priv fn save_history(home: str, s: State) needs { std.sys.Fs, std.sys.Stdio, Nat
 priv fn place(mut sh: ui.Window) needs { ui.WindowHost } {
     let .Some(d) = sh.display_at_pointer() else { return }
     let area = std.simd.f32x4.to_array(d.visible)
-    let x = area[0] + (area[2] - W) / 2.0
-    let y = area[1] + (area[3] - H) * 0.62
+    let x = area[0] + (area[2] - panel.W) / 2.0
+    let y = area[1] + (area[3] - panel.H) * 0.62
     let _ = sh.set_panel_origin(x, y)
 }
 
@@ -108,8 +108,8 @@ priv fn ms(ns: u64) -> str {
     "${tenths / 10}.${tenths % 10} ms"
 }
 
-priv fn paint(s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost } {
-    let kind = w.step_host_with(s, mut sh, draw)
+priv fn paint(s: panel.State, mut sh: ui.Window, mut w: ui.Scene<panel.Msg>) needs { ui.WindowHost } {
+    let kind = w.step_host_with(s, mut sh, panel.draw)
     if !(kind is .Idle) || sh.has_pending_submit() {
         let _ = sh.present(mut w, kind, w.wants_frame())
     }
@@ -128,7 +128,7 @@ priv struct Opts {
 priv fn run(home: str, o: Opts) -> u8
     needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, NativeSys }
 {
-    let sh = ui.Window.open(W, H, "Vein", .Dark, .FloatingPanel { start_hidden: true })
+    let sh = ui.Window.open(panel.W, panel.H, "Vein", .Dark, .FloatingPanel { start_hidden: true })
     if !sh.is_open() {
         std.sys.Stdio.eprintln("vein: could not open the panel")
         return 2
@@ -137,7 +137,7 @@ priv fn run(home: str, o: Opts) -> u8
     let _ = sh.set_dock_icon_visible(false)
     stay_ready()
     // Both hotkeys first: loading the history can wait on a keychain prompt.
-    if !sh.register_hotkey(HOTKEY_ID, SPACE_KEY, o.mods) {
+    if !sh.register_hotkey(panel.HOTKEY_ID, SPACE_KEY, o.mods) {
         std.sys.Stdio.eprintln("vein: another app already uses this hotkey")
         return 3
     }
@@ -146,11 +146,11 @@ priv fn run(home: str, o: Opts) -> u8
     let clips_on = false
     if o.presses == 0 {
         if o.clip_mods is .Some(m) {
-            clips_on = sh.register_hotkey(CLIP_HOTKEY_ID, V_KEY, m)
+            clips_on = sh.register_hotkey(panel.CLIP_HOTKEY_ID, V_KEY, m)
             if !clips_on { std.sys.Stdio.eprintln("vein: another app already uses the clipboard hotkey, so there is no clipboard history this time") }
         }
     }
-    let history = Clips {}
+    let history = panel.Clips {}
     let can_save_clips = false
     if clips_on {
         let key: Vec<u8> = []
@@ -165,9 +165,9 @@ priv fn run(home: str, o: Opts) -> u8
     let can_save = loaded is .Some(_)
     if !can_save { std.sys.Stdio.eprintln("vein: can't read picks.tsv, so new picks won't be saved") }
     let seen: Vec<Seen> = []
-    let s = State { apps: installed_seen(home, mut seen), picks: loaded ?? Picks {}, clips: move history }
+    let s = panel.State { apps: installed_seen(home, mut seen), picks: loaded ?? panel.Picks {}, clips: move history }
     s.refresh()
-    let w = ui.Scene.open<Msg>(128, W, H)
+    let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
     defer w.close()
     w.prefer(.Instant)
     // The first frame declares the hotkey bindings and warms up fonts while still hidden.
@@ -184,14 +184,14 @@ priv fn run(home: str, o: Opts) -> u8
         if left > 0 && std.sys.Clock.now() >= next_press {
             next_press = std.sys.Clock.now() + 300_000_000
             left -= 1
-            let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, HOTKEY_ID.to_i32(), 0)
+            let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, panel.HOTKEY_ID.to_i32(), 0)
             if left == 0 { report("live summon", move live); return 0 }
         }
         let wait: u64 = if left > 0 { 8 } else if !shown { if clips_on { POLL_MS } else { 60_000 } } else if w.wants_frame() { 8 } else { 250 }
         s.now = now_secs()
         let alive = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, EVENTS)
-            sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, draw, on)
+            sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, panel.draw, panel.on)
         }
         if !alive {
             // Cmd-Q or a closed window: don't lose a change that isn't saved yet.
@@ -256,17 +256,17 @@ priv fn run(home: str, o: Opts) -> u8
     }
 }
 
-priv fn offscreen(home: str) -> (ui.Window, ui.Scene<Msg>, State) needs { ui.WindowHost, std.sys.Fs } {
-    let sh = ui.Window.open(W, H, "Vein", .Dark, .Headless {})
-    let w = ui.Scene.open<Msg>(128, W, H)
+priv fn offscreen(home: str) -> (ui.Window, ui.Scene<panel.Msg>, panel.State) needs { ui.WindowHost, std.sys.Fs } {
+    let sh = ui.Window.open(panel.W, panel.H, "Vein", .Dark, .Headless {})
+    let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
     w.prefer(.Instant)
-    let s = State { apps: installed(home), picks: load_picks(home) ?? Picks {} }
-    ui.dispatch_with(mut w, mut s, .Summon, draw, on)
+    let s = panel.State { apps: installed(home), picks: load_picks(home) ?? panel.Picks {} }
+    ui.dispatch_with(mut w, mut s, .Summon, panel.draw, panel.on)
     (move sh, move w, move s)
 }
 
-priv fn paint_offscreen(s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost } {
-    let kind = w.step_host_with(s, mut sh, draw)
+priv fn paint_offscreen(s: panel.State, mut sh: ui.Window, mut w: ui.Scene<panel.Msg>) needs { ui.WindowHost } {
+    let kind = w.step_host_with(s, mut sh, panel.draw)
     let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
 }
 
@@ -274,14 +274,14 @@ priv fn shot(home: str, file: str, query: str) -> u8 needs { ui.WindowHost, std.
     let (sh, w, s) = offscreen(home)
     defer sh.close()
     defer w.close()
-    ui.dispatch_with(mut w, mut s, .Type(query.clone()), draw, on)
+    ui.dispatch_with(mut w, mut s, .Type(query.clone()), panel.draw, panel.on)
     paint_offscreen(s, mut sh, mut w)
     if sh.screenshot(file) { 0 } else { 1 }
 }
 
 /// Made-up entries for `--shot-clips`; the real clipboard is never read.
-priv fn sample_clips(now: i64) -> Clips {
-    let c = Clips {}
+priv fn sample_clips(now: i64) -> panel.Clips {
+    let c = panel.Clips {}
     let rows: [(str, str, i64)] = [
         ("ssh deploy@staging.example.com -p 2222", "Terminal", 4500),
         ("The quick brown fox jumps over the lazy dog, then keeps running through the meadow until the whole sentence is far too long for one row", "Notes", 3900),
@@ -305,15 +305,15 @@ priv fn sample_clips(now: i64) -> Clips {
 
 /// Draws clipboard mode for `query` from `sample_clips` into a PNG.
 priv fn shot_clips(file: str, query: str) -> u8 needs { ui.WindowHost } {
-    let sh = ui.Window.open(W, H, "Vein", .Dark, .Headless {})
-    let w = ui.Scene.open<Msg>(128, W, H)
+    let sh = ui.Window.open(panel.W, panel.H, "Vein", .Dark, .Headless {})
+    let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
     defer sh.close()
     defer w.close()
     w.prefer(.Instant)
     let now: i64 = 1_800_000_000
-    let s = State { clips: sample_clips(now), now }
-    ui.dispatch_with(mut w, mut s, .SummonClips, draw, on)
-    ui.dispatch_with(mut w, mut s, .Type(query.clone()), draw, on)
+    let s = panel.State { clips: sample_clips(now), now }
+    ui.dispatch_with(mut w, mut s, .SummonClips, panel.draw, panel.on)
+    ui.dispatch_with(mut w, mut s, .Type(query.clone()), panel.draw, panel.on)
     paint_offscreen(s, mut sh, mut w)
     if sh.screenshot(file) { 0 } else { 1 }
 }
@@ -358,13 +358,13 @@ priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio,
         let t0 = std.sys.Clock.now()
         if changed(seen) { s.apps = installed_seen(home, mut seen) }
         s.open = false
-        ui.dispatch_with(mut w, mut s, .Summon, draw, on)
+        ui.dispatch_with(mut w, mut s, .Summon, panel.draw, panel.on)
         w.invalidate()
         paint_offscreen(s, mut sh, mut w)
         summon.push(std.sys.Clock.now() - t0)
         for q in ["s", "sa", "saf", "sy", "sys", "t", "te", "x", "vsc", "no"] {
             let t1 = std.sys.Clock.now()
-            ui.dispatch_with(mut w, mut s, .Type(q.clone()), draw, on)
+            ui.dispatch_with(mut w, mut s, .Type(q.clone()), panel.draw, panel.on)
             paint_offscreen(s, mut sh, mut w)
             keys.push(std.sys.Clock.now() - t1)
         }

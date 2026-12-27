@@ -1,5 +1,5 @@
 /// Ranking. Pure: the same query, apps and picks always give the same order.
-namespace vein
+namespace panel
 
 /// An installed app, with the lowercased forms the matcher reads.
 pub struct App {

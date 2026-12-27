@@ -78,16 +78,21 @@ replace it.
 Picks are stored in `~/Library/Application Support/Vein/picks.tsv`. Delete the file to start over.
 Vein makes no network requests.
 
+The code is two packages. `panel/` decides what to show and has no access to files, the clipboard,
+the network or the clock. `main/` does everything that touches macOS and can't use the network or
+start other programs through Blood. The compiler enforces most of this through `caps` in each
+`package.blood`; `main/boundary_tests.blood` checks the rest and says how to fix what it finds.
+
 | File | Holds |
 |---|---|
-| `rank.blood` | matching and order |
-| `picks.blood` | learning and recent apps |
-| `apps.blood` | finding installed apps, and noticing that a folder changed |
-| `panel.blood` | what the panel shows and what keys do, in both modes |
-| `clips.blood` | clipboard history: adding, searching, the saved format |
-| `clipstore.blood` | sealing and writing `clips.sealed`, and reading it back |
-| `native.blood`, `native/` | clipboard, frontmost app, launching and encryption through macOS |
-| `main.blood` | hotkeys, window, clipboard watching, benchmarks |
+| `panel/rank.blood` | matching and order |
+| `panel/picks.blood` | learning and recent apps |
+| `panel/clips.blood` | clipboard history: adding, searching, the saved format |
+| `panel/panel.blood` | what the panel shows and what keys do, in both modes |
+| `main/apps.blood` | finding installed apps, and noticing that a folder changed |
+| `main/clipstore.blood` | sealing and writing `clips.sealed`, and reading it back |
+| `main/native.blood`, `main/native/` | clipboard, frontmost app, launching and encryption through macOS |
+| `main/main.blood` | hotkeys, window, clipboard watching, benchmarks |
 
 `blood test` runs the tests. `vein --shot-clips FILE QUERY` draws clipboard mode from made-up
 entries into a PNG. `build/Vein.app/Contents/MacOS/vein --bench-live` times the real panel.

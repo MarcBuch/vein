@@ -8,8 +8,8 @@ priv fn test_key(fill: u8) -> Vec<u8> {
     k
 }
 
-priv fn secret_history() -> Clips {
-    let c = Clips {}
+priv fn secret_history() -> panel.Clips {
+    let c = panel.Clips {}
     let _ = c.add("hunter2-correct-horse", "Notes", 50)
     let _ = c.add("second 🚀\nline", "", 60)
     c
@@ -32,7 +32,7 @@ test "no file is a normal first run: an empty history that can be saved" {
         defer dir.close_quiet()
         let path = dir.join("clips.sealed")?
         let got = load_clips(path, test_key(1))
-        assert got is .Some(_) && (got ?? Clips {}).items.is_empty()
+        assert got is .Some(_) && (got ?? panel.Clips {}).items.is_empty()
     }
 }
 
@@ -43,7 +43,7 @@ test "saving then loading gives the same history, sealed, readable by the owner 
         let path = dir.join("clips.sealed")?
         let key = test_key(7)
         assert save_clips(path, key, secret_history())
-        let back = load_clips(path, key) ?? Clips {}
+        let back = load_clips(path, key) ?? panel.Clips {}
         assert back.to_bytes() == secret_history().to_bytes()
         assert back.items.len() == 2 && back.items[0].text == "second 🚀\nline" && back.items[1].app == "Notes"
         let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
@@ -54,7 +54,7 @@ test "saving then loading gives the same history, sealed, readable by the owner 
         // Saving again replaces the file and leaves no staging file behind.
         let _ = back.add("third", "Safari", 70)
         assert save_clips(path, key, back)
-        assert (load_clips(path, key) ?? Clips {}).items.len() == 3
+        assert (load_clips(path, key) ?? panel.Clips {}).items.len() == 3
         let names = std.sys.Fs.list(dir.path()) catch { std.sys.IoError { .. } => [] }
         assert names.len() == 1
     }
@@ -110,7 +110,7 @@ test "if sealing fails nothing is written, and a failed write leaves the old fil
         // An existing file survives a failed seal.
         assert save_clips(path, key, secret_history())
         let before = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
-        assert !save_clips(path, short, Clips {})
+        assert !save_clips(path, short, panel.Clips {})
         assert (std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }) == before
     }
 }

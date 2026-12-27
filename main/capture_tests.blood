@@ -3,7 +3,7 @@ namespace vein
 
 priv fn fresh_board(tag: str) -> str { "vein.test.capture.${tag}.${std.perf.now_ns()}" }
 
-priv fn first_texts(s: State) -> str {
+priv fn first_texts(s: panel.State) -> str {
     let out: Vec<str> = []
     for k in s.clips.items { out.push(k.text.clone()) }
     std.text.join(out, "|")
@@ -15,7 +15,7 @@ test "only copies made after Vein started are recorded, and only when the count 
         defer clip_release_in(b)
         let _ = clip_write_in(b, "copied before Vein started")
         let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
-        let s = State { clips: Clips {} }
+        let s = panel.State { clips: panel.Clips {} }
         assert !capture(mut s, mut w)
         assert s.clips.items.is_empty() && !s.dirty
         let _ = clip_write_in(b, "first copy")
@@ -39,7 +39,7 @@ test "private and empty copies are not recorded" {
         let b = fresh_board("p")
         defer clip_release_in(b)
         let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
-        let s = State { clips: Clips {} }
+        let s = panel.State { clips: panel.Clips {} }
         let _ = clip_write_marked_in(b, Marked { text: "password", kind: "org.nspasteboard.ConcealedType", data: "x" })
         assert !capture(mut s, mut w)
         let _ = clip_write_in(b, "   \n")
@@ -53,16 +53,16 @@ test "Vein's own write is not recorded again, and the reused clip moves to the t
         let b = fresh_board("w")
         defer clip_release_in(b)
         let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
-        let s = State { clips: Clips {}, now: 500 }
+        let s = panel.State { clips: panel.Clips {}, now: 500 }
         let _ = clip_write_in(b, "one")
         assert capture(mut s, mut w)
         let _ = clip_write_in(b, "two")
         assert capture(mut s, mut w)
         assert first_texts(s) == "two|one"
         // The user reuses "one": the panel moves it up and asks for it to be put on the clipboard.
-        let sc = ui.Scene.open<Msg>(128, W, H)
-        ui.dispatch_with(mut sc, mut s, .SummonClips, draw, on)
-        ui.dispatch_with(mut sc, mut s, .Open(1), draw, on)
+        let sc = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
+        ui.dispatch_with(mut sc, mut s, .SummonClips, panel.draw, panel.on)
+        ui.dispatch_with(mut sc, mut s, .Open(1), panel.draw, panel.on)
         assert first_texts(s) == "one|two" && s.copy == .Some("one")
         assert put_back(mut s, mut w, "one")
         assert clip_read_in(b) == .Some("one")
@@ -78,7 +78,7 @@ test "a copy made just before Vein writes is recorded first, not lost" {
         let b = fresh_board("l")
         defer clip_release_in(b)
         let w = Watch { board: b.clone(), seen: clip_change_in(b), next_ns: 0 }
-        let s = State { clips: Clips {} }
+        let s = panel.State { clips: panel.Clips {} }
         let _ = clip_write_in(b, "copied in between")
         assert put_back(mut s, mut w, "chosen")
         assert first_texts(s) == "copied in between"

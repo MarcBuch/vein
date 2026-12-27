@@ -1,6 +1,6 @@
 /// The panel: its state, what it draws, and what each key does. No system access, so tests can
 /// drive all of it.
-namespace vein
+namespace panel
 
 pub const W: f32 = 640.0
 pub const ROWS: u64 = 8

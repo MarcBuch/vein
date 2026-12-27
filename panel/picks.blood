@@ -1,6 +1,6 @@
 /// What you chose before. An app is learned for a query after two picks in a row, and is only
 /// replaced when you pick a different one twice in a row.
-namespace vein
+namespace panel
 
 const MAX_RECENT: u64 = 8
 const MAX_LEARNED: u64 = 2000

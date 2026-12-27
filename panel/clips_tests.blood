@@ -1,4 +1,4 @@
-namespace vein
+namespace panel
 
 priv fn texts(c: Clips) -> str {
     let out: Vec<str> = []

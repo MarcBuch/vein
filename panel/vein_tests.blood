@@ -1,4 +1,4 @@
-namespace vein
+namespace panel
 
 priv fn some_apps() -> Vec<App> {
     let out: Vec<App> = []

@@ -2,7 +2,8 @@ Package {
     name: "vein"
     version: "0.1.0"
     entry: "vein.main"
-    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "fuzzy", source: .Blood }]
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "panel" }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
     ffi: Ffi {
         symbols: ["blood_vein_*"]
         macos: Link {

@@ -6,7 +6,7 @@ priv fn make_app(dir: str, name: str) needs { std.sys.Fs } fails { std.sys.IoErr
 }
 
 /// The sorted names, without Finder, which is always added when it exists.
-priv fn names_of(apps: Vec<App>) -> str {
+priv fn names_of(apps: Vec<panel.App>) -> str {
     let out: Vec<str> = []
     for a in apps { if a.name != "Finder" { out.push(a.name.clone()) } }
     out.sort()

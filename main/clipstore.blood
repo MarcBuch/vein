@@ -16,17 +16,17 @@ priv fn unseal_for(key: [u8], data: [u8]) -> Option<Vec<u8>> needs { NativeSys }
 /// The history in the file at `path`: empty when there is no file yet (a normal first run), and
 /// `.None` when the file is there but can't be read, unsealed or parsed, so the caller keeps the
 /// history in memory and never overwrites it.
-pub fn load_clips(path: str, key: [u8]) -> Option<Clips> needs { std.sys.Fs, NativeSys } {
+pub fn load_clips(path: str, key: [u8]) -> Option<panel.Clips> needs { std.sys.Fs, NativeSys } {
     let sealed = std.sys.Fs.read(path) catch {
-        std.sys.IoError { kind, .. } => if kind is .NotFound { return .Some(Clips {}) } else { return .None }
+        std.sys.IoError { kind, .. } => if kind is .NotFound { return .Some(panel.Clips {}) } else { return .None }
     }
     let .Some(plain) = unseal_for(key, sealed.view_of()) else { return .None }
-    Clips.from_bytes(plain.view_of())
+    panel.Clips.from_bytes(plain.view_of())
 }
 
 /// Seals `c` and replaces the file at `path` in one step, readable by the owner only. False when
 /// sealing or writing failed; the old file is then left as it was. Nothing is written unsealed.
-pub fn save_clips(path: str, key: [u8], c: Clips) -> bool needs { std.sys.Fs, NativeSys } {
+pub fn save_clips(path: str, key: [u8], c: panel.Clips) -> bool needs { std.sys.Fs, NativeSys } {
     let .Some(sealed) = seal_for(key, c.to_bytes().view_of()) else { return false }
     let staged = std.sys.AtomicFile.create(path, CLIPS_MODE) catch { std.sys.IoError { .. } => return false }
     let failed = try {

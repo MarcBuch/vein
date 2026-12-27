@@ -1,0 +1,89 @@
+// The architecture rules the compiler does not enforce. Everything else is refused by the `caps`
+// and `deps` in each package.blood. Run from the workspace root, as `blood test` does.
+namespace vein
+
+/// Code containing `word` is refused, and `fix` says what to do instead.
+priv struct Rule { word: str, fix: str }
+
+priv fn panel_rules() -> Vec<Rule> {
+    let host = "panel/ has no system access: set a field on panel.State (like `launch` or `copy`) and act on it in main/"
+    [
+        Rule { word: "needs", fix: host.clone() },
+        Rule { word: "provide", fix: host.clone() },
+        Rule { word: "extern", fix: "native calls belong in main/native.blood" },
+        Rule { word: "vein", fix: "main/ depends on panel/, never the other way: move the shared code into panel/, or pass the value in" },
+        Rule { word: "perf", fix: "panel/ must give the same result every time: take the time as a parameter, or read `State.now`" }
+    ]
+}
+
+priv fn main_rules() -> Vec<Rule> {
+    [Rule { word: "NativeSys.", fix: "raw native calls belong in main/native.blood: call its safe wrapper, or add one there" }]
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// True if `word` occurs in `line` and is not the tail or the start of a longer name.
+priv fn has_word(line: str, word: str) -> bool {
+    let from: u64 = 0
+    while from < line.len() {
+        let at = line.find_from(word, from) catch { std.NotFound => return false }
+        let end = at + word.len()
+        let starts = at == 0 || !is_name_byte(line.byte(at - 1))
+        let ends = word.ends_with(".") || end == line.len() || !is_name_byte(line.byte(end))
+        if starts && ends { return true }
+        from = end
+    }
+    false
+}
+
+/// One line per broken rule: where it is, what was found and what to do instead.
+priv fn broken(file: str, text: str, rules: Vec<Rule>) -> str {
+    let out = ""
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        if line.trim().starts_with("//") { continue }
+        for r in rules {
+            if has_word(line, r.word) { out.push("${file}:${n}: `${r.word}`: ${r.fix}\n") }
+        }
+    }
+    out
+}
+
+/// Checks every source file in `dir` except tests, `package.blood` and `skip`.
+priv fn broken_in(dir: str, skip: str, rules: Vec<Rule>) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = ""
+    let checked: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".blood") || e.name.ends_with("_tests.blood") { continue }
+        if e.name == "package.blood" || e.name == skip { continue }
+        let file = "${dir}/${e.name}"
+        out.push(broken(file, std.sys.Fs.read_text(file)?, rules))
+        checked += 1
+    }
+    if checked == 0 { out.push("${dir}: no source files found\n") }
+    out
+}
+
+test "panel/ never reaches the system or main/" {
+    provide { std.sys.Host } {
+        assert broken_in("panel", "", panel_rules())? == ""
+    }
+}
+
+test "only native.blood makes raw native calls" {
+    provide { std.sys.Host } {
+        assert broken_in("main", "native.blood", main_rules())? == ""
+    }
+}
+
+test "the rules catch code and ignore comments and longer names" {
+    assert broken("f", "fn a() needs { std.sys.Fs } {}", panel_rules()).starts_with("f:1: `needs`: panel/ has no system access")
+    assert broken("f", "\nlet a = vein.front_app()", panel_rules()).starts_with("f:2: `vein`")
+    assert broken("f", "let t = std.perf.now_ns()", panel_rules()).starts_with("f:1: `perf`")
+    assert broken("f", "/// what it needs\nlet provided = my_needs", panel_rules()) == ""
+    assert broken("f", "let n = NativeSys.clip_change(b)", main_rules()).starts_with("f:1: `NativeSys.`")
+    assert broken("f", "fn a() needs { NativeSys } {}", main_rules()) == ""
+}
