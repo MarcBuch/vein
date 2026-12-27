@@ -1,0 +1,105 @@
+/// The panel: its state, what it draws, and what each key does. No system access, so tests can
+/// drive all of it.
+namespace vein
+
+pub const W: f32 = 640.0
+pub const ROWS: u64 = 8
+const ROW_H: f32 = 44.0
+pub const H: f32 = 428.0
+pub const HOTKEY_ID: u32 = 1
+
+@derive(Eq)
+pub enum Msg { Summon, Close, Type(str), Up, Down, Go, Open(u64) }
+
+pub struct State {
+    pub apps: Vec<App> = []
+    pub picks: Picks = Picks {}
+    pub query: str = ""
+    pub hits: Vec<u64> = []
+    pub sel: u64 = 0
+    pub open: bool = false
+    /// The app to start, set by `on` and taken by the main loop.
+    pub launch: Option<str> = .None
+}
+
+pub fn State.refresh(mut s: State) {
+    s.hits = search(s.apps, s.picks, s.query, ROWS)
+    s.sel = 0
+}
+
+pub fn field_id() -> ui.Id { ui.key("root").child("bar").child("query") }
+
+priv fn choose(mut s: State, row: u64) {
+    if row >= s.hits.len() { return }
+    let path = s.apps[s.hits[row]].path.clone()
+    s.picks.record(normal(s.query), path)
+    s.launch = .Some(move path)
+    s.open = false
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Summon => {
+            s.open = !s.open
+            s.query = ""
+            s.refresh()
+            cmds.focus(field_id())
+        }
+        .Close => s.open = false
+        .Type(q) => { s.query = move q; s.refresh() }
+        .Up => if s.sel > 0 { s.sel -= 1 }
+        .Down => if s.sel + 1 < s.hits.len() { s.sel += 1 }
+        .Go => { let row = s.sel; choose(mut s, row) }
+        .Open(row) => choose(mut s, row)
+    }
+    move cmds
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style {
+        bg: .Some(t.surface), radius: 14.0, corners: .Squircle
+        border_w: 1.0, border: .Some(t.border), clip_children: true
+    })
+    let input = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_REGULAR), bg: .Some(t.surface) })
+    let line = v.style(ui.Style { bg: .Some(t.border) })
+    let name = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+    let hint = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.subtle) })
+    let picked = ui.Color.over_srgb(t.surface, t.text, 0.12)
+    let hover = ui.Color.over_srgb(t.surface, t.text, 0.05)
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(hover), pad: ui.Insets.xy(10.0, 0.0) })
+    let row_on = v.style(ui.Style { radius: 8.0, bg: .Some(picked), hover_bg: .Some(picked), pad: ui.Insets.xy(10.0, 0.0) })
+    v.key(.Hotkey { id: HOTKEY_ID }, ui.Mods {}, .Summon)
+    v.key(.Escape, ui.Mods {}, .Close)
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        if !s.open {
+            // Loads every icon while hidden: the first read of one can take over 100 ms.
+            for i in 0..s.apps.len() {
+                v.icon("warm${i}", s.apps[i].path, ui.Size { w: 0.0, h: 0.0 }, ui.IconSpec { kind: .Prewarm })
+            }
+        }
+        v.row("bar", ui.Box { h: .Fixed(58.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            v.field("query", "Open an app", s.query, ui.FieldSpec { h: .Fixed(40.0), style: input }) { move q => Msg.Type(move q) }
+            v.on_key(.Up, ui.Mods {}, .Up)
+            v.on_key(.Down, ui.Mods {}, .Down)
+            v.on_key(.Enter, ui.Mods {}, .Go)
+            v.on_key(.Escape, ui.Mods {}, .Close)
+        }
+        v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
+        v.col("list", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v =>
+            for i in 0..s.hits.len() {
+                let a: view App = s.apps[s.hits[i]]
+                v.row_ix(i, ui.Box { h: .Fixed(ROW_H), gap: 12.0, align: .Center, style: if i == s.sel { row_on } else { row } }) { mut v =>
+                    v.on_click(.Open(i))
+                    v.icon("icon", a.path, ui.Size { w: 32.0, h: 32.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+                    v.text("name", a.name, name)
+                }
+            }
+            if s.hits.is_empty() && !s.query.trim().is_empty() {
+                v.row("none", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    v.text("none", "No app matches", hint)
+                }
+            }
+        }
+    }
+}

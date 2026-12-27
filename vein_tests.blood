@@ -79,3 +79,40 @@ test "picks survive being saved, and broken lines are skipped" {
     assert Picks.from_text(text).to_text() == text
     assert Picks.from_text("nonsense\nquery\tx\n\n${text}").to_text() == text
 }
+
+priv fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) {
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key, mods: ui.Mods {} }, draw, on)
+}
+
+test "hotkey, typing, arrows, Enter and Escape drive the panel" {
+    let s = State { apps: some_apps() }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    press(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert s.open && s.query.is_empty()
+    press(mut w, mut s, .Char { ch: 's' })
+    assert s.query == "s" && s.hits.len() > 2 && s.sel == 0
+    press(mut w, mut s, .Up)
+    assert s.sel == 0
+    press(mut w, mut s, .Down)
+    assert s.sel == 1
+    press(mut w, mut s, .Enter)
+    assert s.launch == .Some("/Applications/Safari.app") && !s.open
+    s.launch = .None
+    press(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert s.open && s.query.is_empty() && s.hits.len() == 1
+    press(mut w, mut s, .Escape)
+    assert !s.open && s.launch is .None
+}
+
+test "the hotkey also closes the panel, and Enter with no match does nothing" {
+    let s = State { apps: some_apps() }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    press(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    for _ in 0..3u64 { press(mut w, mut s, .Char { ch: 'q' }) }
+    press(mut w, mut s, .Enter)
+    assert s.open && s.launch is .None
+    press(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert !s.open
+}
