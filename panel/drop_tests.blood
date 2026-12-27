@@ -1,0 +1,177 @@
+// The expected pictures are the approved ones: drop-20.svg and drop-12.svg dot by dot, and the
+// character drop as its JavaScript draws it.
+namespace panel
+
+/// A letter for each ink: white, pink, bright, red, deep.
+priv fn letter(ink: DropInk) -> str {
+    match ink { .White => "w", .Pink => "p", .Bright => "b", .Red => "r", .Deep => "d" }
+}
+
+/// The dots as text, one line per row, with a full stop where there is none.
+priv fn picture(d: DropDots) -> str {
+    let out = ""
+    let at: u64 = 0
+    for y in 0..d.h {
+        for x in 0..d.w {
+            while at < d.n && (d.runs[at].y < y || (d.runs[at].y == y && d.runs[at].x + d.runs[at].n <= x)) { at += 1 }
+            let hit = at < d.n && d.runs[at].y == y && d.runs[at].x <= x
+            out.push(if hit { letter(d.runs[at].ink) } else { "." })
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// Every row in full: its characters, a bar, then a letter for the ink of each one.
+priv fn ascii_picture(tick: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let runs = ascii_runs(tick)
+    for row in 0..ASCII_ROWS {
+        let text = ""
+        let inks = ""
+        for r in runs {
+            if r.row != row { continue }
+            while text.len() < r.col {
+                text.push(" ")
+                inks.push(".")
+            }
+            text.push(r.text)
+            for _ in 0..r.text.len() { inks.push(letter(r.ink)) }
+        }
+        while text.len() < ASCII_COLS {
+            text.push(" ")
+            inks.push(".")
+        }
+        out.push("${text}|${inks}")
+    }
+    out
+}
+
+test "the large dotted drop is the approved one" {
+    let want: Vec<str> =
+    [
+        ".........br.........",
+        "........bb..........",
+        "........bbr.........",
+        ".......bbbbr........",
+        "......rbbbrrd.......",
+        "......bbbbbr........",
+        ".....bbbbbrrr.d.....",
+        ".....bbbbbbr........",
+        "....bbbbbbrrr.d.....",
+        "....bbbbbbbr.r......",
+        "...bbbbbbbrrr.d.....",
+        "..bbbbbbbbbr.r......",
+        "..bbbbbpbbrrrrr.d...",
+        ".bbbbppppbbrrr.r....",
+        ".bbbbpwwpprrr.r.d.d.",
+        ".bbbbpwwppbr.r.d....",
+        "bbbbbppppbrrrrr.d...",
+        "bbbbbbbbbr.r.r......",
+        "bbbbbbbbrbrrr.r...d.",
+        ".bbbbbbb.r.r.r......",
+        "rbbbbbrbrrr.r.d.d...",
+        ".rbbbrbrrr.r.d......",
+        ".rrbrbrrr.r.d.d...d.",
+        "...r.r.r.r.d........",
+        "..rrrrr.r.d.d...d...",
+        ".....r.r.d..........",
+        "......d.d.d...d.....",
+        "...................."
+    ]
+    assert picture(DROP_BIG) == "${std.text.join(want, "\n")}\n"
+    assert DROP_BIG.n == 116
+}
+
+test "the small dotted drop is the approved one" {
+    let want: Vec<str> =
+    [
+        ".....bd.....",
+        ".....b......",
+        "....bbr.....",
+        "...bbbbr....",
+        "...bbbr.d...",
+        "..bbbbbr....",
+        "..bbbbrrr...",
+        ".bbbbbbr....",
+        "rbbpwprrr...",
+        "bbbpwpbr.d..",
+        "bbbbbbrrr.d.",
+        "bbbbbr.r....",
+        "rbbbrrr.d...",
+        ".rbrrr.r....",
+        "..rrr.r...d.",
+        "...r........",
+        "....d...d..."
+    ]
+    assert picture(DROP_SMALL) == "${std.text.join(want, "\n")}\n"
+    assert DROP_SMALL.n == 49
+}
+
+test "no dot lies outside the drop's box" {
+    for d in [DROP_BIG, DROP_SMALL] {
+        for i in 0..d.n {
+            assert d.runs[i].n > 0
+            assert d.runs[i].x + d.runs[i].n <= d.w
+            assert d.runs[i].y < d.h
+        }
+    }
+}
+
+test "the character drop is the approved one at the start" {
+    let want: Vec<str> =
+    [
+        "                      |......................",
+        "         %@*.         |.........bbbd.........",
+        "        %@%#=.        |........bpbbrd........",
+        "       %@@%#+-.       |.......bwbbbrrd.......",
+        "      #@@@%#*=:.      |......bppbbbbrrd......",
+        "     #@@@@%#*+=:.     |.....bpwpbbbbrrdd.....",
+        "    #@@@@@%#*+=-..    |....bpwpbbbbbrrrdd....",
+        "   #@@@@@%%##*+=-..   |...bbwwpbbbbbbrrrdd...",
+        "  #@@@@@@%%##*+=-:..  |..bbpwpbbbbbbbrrrrdd..",
+        " #@@@@@@@%%##*++=-:.. |.bbpwppbbbbbbbrrrrddd.",
+        " %@@@@@@%%%##*++=-:.. |.bbpppbbbbbbbbrrrrddd.",
+        "#%@@@@@%%%##**+=--:...|bbbbbbbbbbbbbrrrrrdddd",
+        "*%%@@%%%%##**+==-:....|bbbbbbbbbbbbrrrrrddddd",
+        " #%%%%%###**++=-:.... |.bbbbbbbbbbrrrrrrdddd.",
+        " *######**++==-::.... |.bbbbbbbbbrrrrrrddddd.",
+        "  +*****+++=--:.....  |..rbbbbrrrrrrrrddddd..",
+        "   =+++===--::.....   |...rrrrrrrrrrdddddd...",
+        "     :---::......     |.....rrrrrddddddd.....",
+        "          ..          |..........dd.........."
+    ]
+    assert std.text.join(ascii_picture(0), "\n") == std.text.join(want, "\n")
+}
+
+test "the character drop comes round after 48 ticks and moves in between" {
+    let start = std.text.join(ascii_picture(0), "\n")
+    assert std.text.join(ascii_picture(ASCII_TICKS), "\n") == start
+    assert std.text.join(ascii_picture(14), "\n") != start
+    assert ascii_picture(14)[11] == ":-++*##%%%@@@@@@@@%%#*|drrrbbbbbbbbbbbbbbbbbr"
+}
+
+test "every row of characters stays in its box at every tick" {
+    for tick in 0..ASCII_TICKS {
+        for row in ascii_picture(tick) { assert row.len() == 2 * ASCII_COLS + 1 }
+        for r in ascii_runs(tick) {
+            assert r.row < ASCII_ROWS
+            assert !r.text.is_empty()
+            assert r.col + r.text.len() <= ASCII_COLS
+        }
+    }
+}
+
+test "each drop is one node, and only the small one is described" {
+    let v = ui.View.new<Msg>(8, W, H)
+    v.begin()
+    v.col("root", ui.Box {}) { mut v =>
+        draw_drop(mut v, "big", false)
+        draw_drop(mut v, "small", true)
+        draw_ascii_drop(mut v, "ascii", 0, true, ui.FACE_MONO)
+    }
+    assert v.decl.id.len() == 4
+    assert v.decl.paints.len() == DROP_BIG.n + DROP_SMALL.n
+    assert v.decl.paint_texts.len() == ascii_runs(0).len()
+    assert v.decl.marks.len() == 1
+}

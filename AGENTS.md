@@ -17,6 +17,7 @@ When a correction would apply again, add a rule with its fix to `main/boundary_t
 
 After `./build.sh`, `build/Vein.app/Contents/MacOS/vein` takes:
 
-- `--shot FILE QUERY`: app mode as a PNG
+- `--shot FILE QUERY`: app mode as a PNG, with made-up clips
 - `--shot-clips FILE QUERY`: clipboard mode as a PNG, from made-up entries
+- `--light`, `--down N` and `--menu` before either: light appearance, N presses of Down, the actions menu open
 - `--bench`: timings without a window

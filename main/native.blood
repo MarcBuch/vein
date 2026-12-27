@@ -1,4 +1,5 @@
-/// Native macOS bridge: clipboard, frontmost app, app launching, App Nap, and sealed files.
+/// Native macOS bridge: clipboard, frontmost app, app launching, Finder,
+/// appearance, bundled files, App Nap, and sealed files.
 /// Thin safe wrappers over `native/vein_mac.m` (ARC); the C layer never truncates, never returns
 /// memory the caller must free, and fails closed.
 ///
@@ -20,7 +21,12 @@ pub extern service NativeSys {
     fn clip_write_marked(board: [u8], text: [u8], kind: [u8], data: [u8]) -> i64 = "blood_vein_clip_write_marked"
     fn clip_release(board: [u8]) -> i32 = "blood_vein_clip_release"
     fn front_app(mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_front_app"
+    fn listed_name(path: [u8], shown: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_listed_name"
     fn open_app(path: [u8]) -> i32 = "blood_vein_open_app"
+    fn reveal(path: [u8]) -> i32 = "blood_vein_reveal"
+    fn dark_mode() -> i32 = "blood_vein_dark_mode"
+    fn reduce_motion() -> i32 = "blood_vein_reduce_motion"
+    fn resource(name: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_resource"
     fn stay_ready() = "blood_vein_stay_ready"
     fn seal(key: [u8], input: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_seal"
     fn unseal(key: [u8], input: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_unseal"
@@ -95,7 +101,8 @@ priv fn clip_release_in(board: str) needs { NativeSys } {
 
 // ---- apps ----
 
-/// Localized name of the frontmost app, or "" when there is none.
+/// Name of the frontmost app as `installed` lists it ("Visual Studio Code", though macOS shows
+/// "Code"), the name macOS shows if it is not an app bundle, or "" when there is none.
 pub fn front_app() -> str needs { NativeSys } {
     let cap: u64 = 512u64
     loop (attempt: u64 = 0u64) {
@@ -114,9 +121,42 @@ pub fn front_app() -> str needs { NativeSys } {
     }
 }
 
+/// Tests: what `front_app` gives for an app with its bundle at `path` ("" for none) that macOS shows
+/// as `shown`.
+priv fn listed_name(path: str, shown: str) -> str needs { NativeSys } {
+    let buf = std.bytes.Bytes.zeroed(NAME_CAP)
+    let n: u64 = 0u64
+    let dst: [u8] = buf.slice_mut(0u64, NAME_CAP)
+    if NativeSys.listed_name(path, shown, mut dst, mut n) != OK || n > NAME_CAP { return "" }
+    std.bytes.to_str(take_bytes(buf, n).view_of()) ?? ""
+}
+
 /// Starts opening the app bundle at `path` (and activates it) and returns at once; never blocks.
 /// True means the request was queued; a launch failure is printed to stderr later.
 pub fn open_app(path: str) -> bool needs { NativeSys } { NativeSys.open_app(path) == OK }
+
+/// Shows `path` selected in a Finder window, in front. True means Finder was asked; false, with
+/// nothing opened, if `path` is not absolute or nothing is there any more.
+pub fn show_in_finder(path: str) -> bool needs { NativeSys } { NativeSys.reveal(path) == OK }
+
+// ---- appearance ----
+
+/// Whether macOS is in dark mode now. Read fresh each time; cheap enough for every summon.
+pub fn dark_mode() -> bool needs { NativeSys } { NativeSys.dark_mode() == 1i32 }
+
+/// Whether Reduce Motion is on in the Accessibility settings. Cheap enough for every summon.
+pub fn reduce_motion() -> bool needs { NativeSys } { NativeSys.reduce_motion() == 1i32 }
+
+/// Full path of the file `name` in the app bundle's Resources, or `.None` when it isn't there (as
+/// for a binary run outside `Vein.app`).
+pub fn resource(name: str) -> Option<str> needs { NativeSys } {
+    let buf = std.bytes.Bytes.zeroed(NAME_CAP)
+    let n: u64 = 0u64
+    let dst: [u8] = buf.slice_mut(0u64, NAME_CAP)
+    if NativeSys.resource(name, mut dst, mut n) != OK || n == 0u64 || n > NAME_CAP { return .None }
+    let v = take_bytes(buf, n)
+    try { .Some(std.bytes.to_str(v.view_of())?) } catch { std.Malformed { .. } => .None }
+}
 
 /// Opts the process out of App Nap for its whole lifetime (system sleep stays allowed).
 pub fn stay_ready() needs { NativeSys } { NativeSys.stay_ready() }

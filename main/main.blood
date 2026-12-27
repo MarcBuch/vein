@@ -8,8 +8,11 @@
 ///     vein --timing           also print how long each summon and keystroke took
 ///     vein --bench            measure without opening a window
 ///     vein --bench-live       open and close the real panel ten times, print timings and quit
-///     vein --shot FILE QUERY  draw the panel for QUERY into a PNG
-///     vein --shot-clips FILE QUERY  the same for clipboard mode, from made-up sample entries
+///     vein --shot FILE QUERY  draw the panel for QUERY into a PNG, with made-up clips
+///     vein --shot-clips FILE QUERY  the same for clipboard mode
+///
+/// Before --shot or --shot-clips: --light for the light appearance, --down N to select the row N
+/// further down, --menu to open the actions menu.
 namespace vein
 
 const SPACE_KEY: u32 = 49
@@ -17,6 +20,8 @@ const V_KEY: u32 = 9
 /// How often the clipboard is checked for a new copy: a change count read, not the contents.
 const POLL_MS: u64 = 500
 const POLL_NS: u64 = 500_000_000
+/// How long the drop on the "Nothing matches" screen shows one frame.
+const BEAT_NS: u64 = 70_000_000
 const EVENTS: u64 = 32
 
 priv fn no_event() -> ui.engine.HostEvent {
@@ -40,6 +45,13 @@ priv fn save_picks(home: str, p: panel.Picks) needs { std.sys.Fs } fails { std.s
     let dir = store_dir(home)
     std.sys.Fs.make_dir_all(dir)?
     std.sys.Fs.write_atomic("${dir}/picks.tsv", std.bytes.of_str(p.to_text()).view_of())?
+}
+
+/// Saves the picks if they changed.
+priv fn keep_picks(home: str, mut s: panel.State) needs { std.sys.Fs, std.sys.Stdio } {
+    if !s.picks_dirty { return }
+    s.picks_dirty = false
+    save_picks(home, s.picks) catch { _ => std.sys.Stdio.eprintln("vein: could not save your picks") }
 }
 
 priv fn clips_path(home: str) -> str { "${store_dir(home)}/clips.sealed" }
@@ -94,13 +106,24 @@ priv fn save_history(home: str, s: panel.State) needs { std.sys.Fs, std.sys.Stdi
     }
 }
 
-/// Centers the panel on the display with the pointer, a little above the middle.
-priv fn place(mut sh: ui.Window) needs { ui.WindowHost } {
+/// Centers the panel, `h` high, on the display with the pointer, a little above the middle.
+priv fn place(mut sh: ui.Window, h: f32) needs { ui.WindowHost } {
     let .Some(d) = sh.display_at_pointer() else { return }
-    let area = std.simd.f32x4.to_array(d.visible)
-    let x = area[0] + (area[2] - panel.W) / 2.0
-    let y = area[1] + (area[3] - panel.H) * 0.62
-    let _ = sh.set_panel_origin(x, y)
+    let at = origin(std.simd.f32x4.to_array(d.visible), panel.W, h)
+    let _ = sh.set_panel_origin(at.0, at.1)
+}
+
+/// Takes over the Mac's appearance and motion settings as they are now.
+priv fn dress(mut sh: ui.Window, mut s: panel.State) needs { ui.WindowHost, NativeSys } {
+    s.dark = dark_mode()
+    s.still = reduce_motion()
+    let _ = apply_look(mut sh, s.dark)
+}
+
+priv fn use_faces(mut sh: ui.Window, mut s: panel.State) needs { ui.WindowHost, NativeSys } {
+    let f = load_faces(mut sh)
+    s.mono = f.regular
+    s.mono_bold = f.bold
 }
 
 priv fn ms(ns: u64) -> str {
@@ -165,7 +188,9 @@ priv fn run(home: str, o: Opts) -> u8
     let can_save = loaded is .Some(_)
     if !can_save { std.sys.Stdio.eprintln("vein: can't read picks.tsv, so new picks won't be saved") }
     let seen: Vec<Seen> = []
-    let s = panel.State { apps: installed_seen(home, mut seen), picks: loaded ?? panel.Picks {}, clips: move history }
+    let s = panel.State { apps: installed_seen(home, mut seen), picks: loaded ?? panel.Picks {}, clips: move history, has_clips: clips_on }
+    use_faces(mut sh, mut s)
+    dress(mut sh, mut s)
     s.refresh()
     let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
     defer w.close()
@@ -177,6 +202,8 @@ priv fn run(home: str, o: Opts) -> u8
     let next_press = std.sys.Clock.now() + 1_000_000_000
     let live: Vec<u64> = []
     let left = o.presses
+    // When the drop moves next, while it does.
+    let beat: Option<u64> = .None
     // Whatever is on the clipboard now was not copied while Vein ran: it is not recorded.
     let watch = Watch { board: "", seen: if clips_on { clip_change() } else { 0 }, next_ns: std.sys.Clock.now() + POLL_NS }
     loop {
@@ -187,7 +214,9 @@ priv fn run(home: str, o: Opts) -> u8
             let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, panel.HOTKEY_ID.to_i32(), 0)
             if left == 0 { report("live summon", move live); return 0 }
         }
-        let wait: u64 = if left > 0 { 8 } else if !shown { if clips_on { POLL_MS } else { 60_000 } } else if w.wants_frame() { 8 } else { 250 }
+        let calm: u64 = if left > 0 { 8 } else if !shown { if clips_on { POLL_MS } else { 60_000 } } else if w.wants_frame() { 8 } else { 250 }
+        // Rounded up, so the last part of a millisecond is waited out too.
+        let wait = if beat is .Some(at) { std.num.min(calm, (at.saturating_sub(std.sys.Clock.now()) + 999_999) / 1_000_000) } else { calm }
         s.now = now_secs()
         let alive = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, EVENTS)
@@ -195,6 +224,7 @@ priv fn run(home: str, o: Opts) -> u8
         }
         if !alive {
             // Cmd-Q or a closed window: don't lose a change that isn't saved yet.
+            if can_save { keep_picks(home, mut s) }
             if clips_on && s.dirty && can_save_clips { save_history(home, s) }
             return 0
         }
@@ -214,11 +244,13 @@ priv fn run(home: str, o: Opts) -> u8
             // The panel is out first, so the app in front has the keyboard back; macOS then brings
             // the launched app to the front. Starting it only queues the request.
             if !open_app(path) { std.sys.Stdio.eprintln("vein: could not open ${path}") }
-            if can_save {
-                save_picks(home, s.picks) catch { _ => std.sys.Stdio.eprintln("vein: could not save your picks") }
-            }
             s.launch = .None
         }
+        if s.reveal is .Some(path) {
+            if !show_in_finder(path) { std.sys.Stdio.eprintln("vein: could not show ${path} in Finder") }
+            s.reveal = .None
+        }
+        if can_save { keep_picks(home, mut s) }
         if clips_on {
             if std.sys.Clock.now() >= watch.next_ns {
                 watch.next_ns = std.sys.Clock.now() + POLL_NS
@@ -238,10 +270,12 @@ priv fn run(home: str, o: Opts) -> u8
             // Only when a folder changed: checking that is one `stat` per folder.
             if s.mode is .Apps && changed(seen) { s.apps = installed_seen(home, mut seen) }
             if clips_on { let _ = capture(mut s, mut watch) }
+            dress(mut sh, mut s)
             s.refresh()
+            let _ = fit(mut sh, mut w, mut s, s.height())
             w.invalidate()
             paint(s, mut sh, mut w)
-            place(mut sh)
+            place(mut sh, w.vp().h)
             sh.set_visible(true)
             shown = true
             if hot_ns > 0 {
@@ -250,43 +284,76 @@ priv fn run(home: str, o: Opts) -> u8
                 live.push(took)
             }
         } else if shown {
+            if beat is .Some(at) {
+                if std.sys.Clock.now() >= at {
+                    s.tick += 1
+                    beat = .None
+                    w.invalidate()
+                }
+            }
+            let _ = fit(mut sh, mut w, mut s, s.height())
             paint(s, mut sh, mut w)
             if o.timing && key_ns > 0 { std.sys.Stdio.eprintln("key ${ms(std.sys.Clock.now().saturating_sub(key_ns))}") }
+        }
+        if !shown || !s.beating() {
+            beat = .None
+        } else if beat is .None {
+            beat = .Some(std.sys.Clock.now() + BEAT_NS)
         }
     }
 }
 
-priv fn offscreen(home: str) -> (ui.Window, ui.Scene<panel.Msg>, panel.State) needs { ui.WindowHost, std.sys.Fs } {
-    let sh = ui.Window.open(panel.W, panel.H, "Vein", .Dark, .Headless {})
+/// What the options before `--shot` and `--shot-clips` chose.
+@derive(Copy)
+priv struct Pose { light: bool = false, menu: bool = false, down: u64 = 0 }
+
+/// An offscreen window and scene for `s`, with the panel's fonts and `s.dark`'s look.
+priv fn offscreen(mut s: panel.State) -> (ui.Window, ui.Scene<panel.Msg>) needs { ui.WindowHost, NativeSys } {
+    let sh = ui.Window.open(panel.W, panel.H, "Vein", if s.dark { .Dark } else { .Light }, .Headless {})
     let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
     w.prefer(.Instant)
-    let s = panel.State { apps: installed(home), picks: load_picks(home) ?? panel.Picks {} }
-    ui.dispatch_with(mut w, mut s, .Summon, panel.draw, panel.on)
-    (move sh, move w, move s)
+    use_faces(mut sh, mut s)
+    let _ = apply_look(mut sh, s.dark)
+    (move sh, move w)
 }
 
-priv fn paint_offscreen(s: panel.State, mut sh: ui.Window, mut w: ui.Scene<panel.Msg>) needs { ui.WindowHost } {
+priv fn paint_offscreen(mut s: panel.State, mut sh: ui.Window, mut w: ui.Scene<panel.Msg>) needs { ui.WindowHost } {
+    let _ = fit(mut sh, mut w, mut s, s.height())
     let kind = w.step_host_with(s, mut sh, panel.draw)
     let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
 }
 
-priv fn shot(home: str, file: str, query: str) -> u8 needs { ui.WindowHost, std.sys.Fs } {
-    let (sh, w, s) = offscreen(home)
+/// Opens the panel with `summon`, types `query`, takes the pose and draws the result into a PNG.
+/// Dark unless the pose says light, whatever the Mac is set to.
+priv fn shoot(move s: panel.State, move summon: panel.Msg, file: str, query: str, p: Pose) -> u8 needs { ui.WindowHost, NativeSys } {
+    s.dark = !p.light
+    let (sh, w) = offscreen(mut s)
     defer sh.close()
     defer w.close()
+    ui.dispatch_with(mut w, mut s, move summon, panel.draw, panel.on)
     ui.dispatch_with(mut w, mut s, .Type(query.clone()), panel.draw, panel.on)
-    paint_offscreen(s, mut sh, mut w)
+    for _ in 0..p.down { ui.dispatch_with(mut w, mut s, .Down, panel.draw, panel.on) }
+    if p.menu { ui.dispatch_with(mut w, mut s, .Menu, panel.draw, panel.on) }
+    paint_offscreen(mut s, mut sh, mut w)
     if sh.screenshot(file) { 0 } else { 1 }
 }
 
-/// Made-up entries for `--shot-clips`; the real clipboard is never read.
+/// The time the made-up clips are shown at.
+const SHOT_NOW: i64 = 1_800_000_000
+
+/// App mode with the installed apps and `sample_clips`.
+priv fn shot_state(home: str) -> panel.State needs { std.sys.Fs } {
+    panel.State { apps: installed(home), picks: load_picks(home) ?? panel.Picks {}, clips: sample_clips(SHOT_NOW), now: SHOT_NOW }
+}
+
+/// Made-up entries for the pictures and `--bench`; the real clipboard is never read.
 priv fn sample_clips(now: i64) -> panel.Clips {
     let c = panel.Clips {}
     let rows: [(str, str, i64)] = [
         ("ssh deploy@staging.example.com -p 2222", "Terminal", 4500),
         ("The quick brown fox jumps over the lazy dog, then keeps running through the meadow until the whole sentence is far too long for one row", "Notes", 3900),
         ("https://example.com/docs/getting-started#install", "Safari", 3000),
-        ("func render(items []Item) string {\n\tvar b strings.Builder\n\treturn b.String()\n}", "Code", 1200),
+        ("func render(items []Item) string {\n\tvar b strings.Builder\n\treturn b.String()\n}", "Visual Studio Code", 1200),
         ("Meeting moved to Thursday, 14:30, room 2.04", "Mail", 600),
         ("4111 1111 1111 1111 is a test card number, not a real one", "", 180),
         ("   indented\n\n   text with blank lines   ", "TextEdit", 90),
@@ -303,21 +370,6 @@ priv fn sample_clips(now: i64) -> panel.Clips {
     c
 }
 
-/// Draws clipboard mode for `query` from `sample_clips` into a PNG.
-priv fn shot_clips(file: str, query: str) -> u8 needs { ui.WindowHost } {
-    let sh = ui.Window.open(panel.W, panel.H, "Vein", .Dark, .Headless {})
-    let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
-    defer sh.close()
-    defer w.close()
-    w.prefer(.Instant)
-    let now: i64 = 1_800_000_000
-    let s = panel.State { clips: sample_clips(now), now }
-    ui.dispatch_with(mut w, mut s, .SummonClips, panel.draw, panel.on)
-    ui.dispatch_with(mut w, mut s, .Type(query.clone()), panel.draw, panel.on)
-    paint_offscreen(s, mut sh, mut w)
-    if sh.screenshot(file) { 0 } else { 1 }
-}
-
 priv fn report(what: str, move took: Vec<u64>) needs { std.sys.Stdio } {
     took.sort()
     let n = took.len()
@@ -332,11 +384,16 @@ priv fn report_us(what: str, move took: Vec<u64>) needs { std.sys.Stdio } {
 }
 
 /// Times the work behind a summon (scan, rank, draw, submit) and behind each typed letter.
-priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    let (sh, w, s) = offscreen(home)
+/// The clipboard history is a full one, made up.
+priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, NativeSys } {
+    let s = shot_state(home)
+    for i in 0..188u64 { let _ = s.clips.add("Made-up entry ${i} with some text to search", "Notes", SHOT_NOW) }
+    s.dark = dark_mode()
+    let (sh, w) = offscreen(mut s)
     defer sh.close()
     defer w.close()
-    paint_offscreen(s, mut sh, mut w)
+    ui.dispatch_with(mut w, mut s, .Summon, panel.draw, panel.on)
+    paint_offscreen(mut s, mut sh, mut w)
     let seen: Vec<Seen> = []
     s.apps = installed_seen(home, mut seen)
     std.sys.Stdio.eprintln("${s.apps.len()} apps in ${seen.len()} folders")
@@ -359,13 +416,14 @@ priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio,
         if changed(seen) { s.apps = installed_seen(home, mut seen) }
         s.open = false
         ui.dispatch_with(mut w, mut s, .Summon, panel.draw, panel.on)
+        dress(mut sh, mut s)
         w.invalidate()
-        paint_offscreen(s, mut sh, mut w)
+        paint_offscreen(mut s, mut sh, mut w)
         summon.push(std.sys.Clock.now() - t0)
         for q in ["s", "sa", "saf", "sy", "sys", "t", "te", "x", "vsc", "no"] {
             let t1 = std.sys.Clock.now()
             ui.dispatch_with(mut w, mut s, .Type(q.clone()), panel.draw, panel.on)
-            paint_offscreen(s, mut sh, mut w)
+            paint_offscreen(mut s, mut sh, mut w)
             keys.push(std.sys.Clock.now() - t1)
         }
     }
@@ -379,13 +437,21 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let o = Opts { mods: ui.Mods { opt: true }, clip_mods: .Some(ui.Mods { opt: true }), timing: false, presses: 0 }
         let home = home()
+        let pose = Pose {}
         let i: u64 = 0
         while i < args.len() {
             let left = args.len() - i - 1
             if args[i] == "--bench" { return bench(home) }
-            if args[i] == "--shot" && left >= 2 { return shot(home, args[i + 1], args[i + 2]) }
-            if args[i] == "--shot-clips" && left >= 2 { return shot_clips(args[i + 1], args[i + 2]) }
-            if args[i] == "--timing" {
+            if args[i] == "--shot" && left >= 2 { return shoot(shot_state(home), .Summon, args[i + 1], args[i + 2], pose) }
+            if args[i] == "--shot-clips" && left >= 2 { return shoot(shot_state(home), .SummonClips, args[i + 1], args[i + 2], pose) }
+            if args[i] == "--light" {
+                pose.light = true
+            } else if args[i] == "--menu" {
+                pose.menu = true
+            } else if args[i] == "--down" && left >= 1 {
+                i += 1
+                pose.down = std.num.parse_u64(args[i]) catch { _ => { std.sys.Stdio.eprintln("vein: use --down with a number"); return 1 } }
+            } else if args[i] == "--timing" {
                 o.timing = true
             } else if args[i] == "--bench-live" {
                 o.presses = 21
@@ -408,7 +474,7 @@ pub fn main() -> u8 {
                     _ => { std.sys.Stdio.eprintln("vein: use opt-v, cmd-shift-v, ctrl-v or off"); return 1 }
                 }
             } else {
-                std.sys.Stdio.eprintln("usage: vein [--hotkey opt-space|cmd-space|ctrl-space] [--clip-hotkey opt-v|cmd-shift-v|ctrl-v|off] [--timing] | --bench | --bench-live | --shot FILE QUERY | --shot-clips FILE QUERY")
+                std.sys.Stdio.eprintln("usage: vein [--hotkey opt-space|cmd-space|ctrl-space] [--clip-hotkey opt-v|cmd-shift-v|ctrl-v|off] [--timing] | --bench | --bench-live | [--light] [--down N] [--menu] --shot FILE QUERY | [--light] [--down N] [--menu] --shot-clips FILE QUERY")
                 return 1
             }
             i += 1

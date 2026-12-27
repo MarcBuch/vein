@@ -1,6 +1,6 @@
 # Vein
 
-A small, predictable app launcher for macOS, written in [Blood](https://github.com/anomalyco/blood).
+A small, predictable launcher for apps and clipboard history on macOS, written in [Blood](https://github.com/anomalyco/blood).
 
 Install (builds, copies to `/Applications/Vein.app` and starts it as the launchd job `local.vein`):
 
@@ -8,12 +8,29 @@ Install (builds, copies to `/Applications/Vein.app` and starts it as the launchd
 ./install.sh
 ```
 
-Press the hotkey (Cmd-Space by default), type, press Enter. Arrow keys move, Escape or clicking
-elsewhere closes, and Cmd-Q in the panel quits Vein. After Cmd-Q, start it again with:
+Press the hotkey (Cmd-Space by default), type, press Enter. The panel opens on the apps you used
+last. What you type searches the names of apps and the text of what you copied, in one list: apps
+first, then clips. Clips appear only once you type or press the clipboard hotkey, so opening the
+panel never shows what you copied. The letters that matched are marked. Arrow keys move, Escape or
+clicking elsewhere closes, and Cmd-Q in the panel quits Vein. After Cmd-Q, start it again with:
 
 ```sh
 launchctl kickstart gui/$(id -u)/local.vein
 ```
+
+Cmd-K, or a click on Actions, opens a menu for the selected row. Arrow keys and Enter work in it,
+and Escape closes only the menu. Two of its actions also have keys that work without it:
+
+| Action | For | Key |
+|---|---|---|
+| Open | an app | Enter |
+| Show in Finder | an app | Cmd-Enter |
+| Forget the pick for what you typed | the app you taught Vein for it | |
+| Put on the clipboard | a clip | Enter |
+| Delete | a clip | Cmd-Backspace |
+
+The panel follows the light or dark appearance of the Mac each time it opens. The drop on the
+"Nothing matches" screen moves, unless Reduce Motion is on in the Accessibility settings.
 
 Enter starts the app through macOS directly (no shell) and brings it to the front. If macOS
 refuses, Vein prints the reason to stderr. The list of apps is read again at a summon only if one
@@ -28,11 +45,14 @@ Cmd-Space, free it in your other launcher first.
 
 ## Clipboard history
 
-Option-V opens the same panel on what you copied, newest first. Type to search the text and the
-app name. Enter or a click puts that text on the clipboard and closes the panel; then press Cmd-V
-in the app you were in (Vein doesn't type for you). Cmd-Backspace deletes the selected entry.
-Down past the eighth row scrolls; every entry is reachable. Each row shows one line of the text,
-then the app it came from and its age.
+Option-V opens the same panel on only what you copied, newest first. Type to search the text and
+the app name. Enter or a click puts that text on the clipboard and closes the panel; then press
+Cmd-V in the app you were in (Vein doesn't type for you). Cmd-Backspace deletes the selected clip,
+here and among the apps; with an app selected it clears what you typed. Down past the eighth row
+scrolls; every entry is reachable. Each row shows one line of the text, its age and the icon of the
+app it came from, or a plain one if Vein doesn't list that app. The selected clip shows up to five
+lines. Something copied while the panel is open is listed once you type or open it again, so rows
+never move under the pointer.
 
 In the panel, a mode's hotkey closes the panel if that mode is open, and the other mode's hotkey
 switches to it. Every opening starts with an empty search.
@@ -57,7 +77,7 @@ decrypted, Vein keeps the history in memory for that run, says so, and leaves th
 
 **To delete it:** quit Vein and remove the file (`rm ~/Library/Application\ Support/Vein/clips.sealed`),
 or delete the whole Vein folder. Delete the "Vein Clipboard" keychain item as well to drop the
-key. Cmd-Backspace in the panel removes one entry.
+key. Cmd-Backspace in the panel removes the selected clip.
 
 To uninstall:
 
@@ -73,7 +93,8 @@ too to remove them.
 **Order:** the app you taught it, then whole name, start of name, start of a word, initials (`vsc`),
 part of the name, scattered letters. Ties go to the shorter name, then the alphabet. Picking the
 same app twice in a row for the same text teaches it; it takes two different picks in a row to
-replace it.
+replace it. A small drop marks the app you taught it. To undo that, type the same text, press Cmd-K
+on the app and choose "Forget the pick"; it then ranks like any other app for that text.
 
 Picks are stored in `~/Library/Application Support/Vein/picks.tsv`. Delete the file to start over.
 Vein makes no network requests.
@@ -89,10 +110,18 @@ start other programs through Blood. The compiler enforces most of this through `
 | `panel/picks.blood` | learning and recent apps |
 | `panel/clips.blood` | clipboard history: adding, searching, the saved format |
 | `panel/panel.blood` | what the panel shows and what keys do, in both modes |
+| `panel/drop.blood` | the drop, in dots and in characters |
 | `main/apps.blood` | finding installed apps, and noticing that a folder changed |
 | `main/clipstore.blood` | sealing and writing `clips.sealed`, and reading it back |
-| `main/native.blood`, `main/native/` | clipboard, frontmost app, launching and encryption through macOS |
-| `main/main.blood` | hotkeys, window, clipboard watching, benchmarks |
+| `main/look.blood` | the window's glass, size and place, and loading the font |
+| `main/native.blood`, `main/native/` | clipboard, frontmost app, launching, Finder, appearance and encryption through macOS |
+| `main/main.blood` | hotkeys, window, clipboard watching, pictures, benchmarks |
+| `assets/fonts/` | OpenMono and its licence |
 
-`blood test` runs the tests. `vein --shot-clips FILE QUERY` draws clipboard mode from made-up
-entries into a PNG. `build/Vein.app/Contents/MacOS/vein --bench-live` times the real panel.
+`blood test` runs the tests. `build/Vein.app/Contents/MacOS/vein --bench-live` times the real panel.
+`vein --shot FILE QUERY` draws the panel into a PNG, with your apps and made-up clips, and
+`vein --shot-clips FILE QUERY` draws clipboard mode. `--light`, `--down N` (press Down N times) and
+`--menu` (open the actions menu) go before either.
+
+Clips are set in [OpenMono](https://github.com/anomalyco/openmono), which is part of the app. It is
+under the SIL Open Font License 1.1, in `assets/fonts/OFL.txt`.

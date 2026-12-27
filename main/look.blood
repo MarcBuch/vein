@@ -1,0 +1,79 @@
+/// How the panel sits on the screen: its glass, its size and its fonts. What is drawn inside is
+/// panel/'s business.
+namespace vein
+
+/// The corner radius of the panel's window, in points.
+pub const CORNER: f32 = 26.0
+
+/// OpenMono, or `ui.FACE_MONO` for both when it isn't there.
+@derive(Copy, Eq)
+pub struct Faces { regular: u8 = ui.FACE_MONO, bold: u8 = ui.FACE_MONO }
+
+const PLAIN: str = "-calt,-liga"
+
+/// The window backdrop: the desktop, blurred, under whatever the panel leaves see-through.
+priv fn glass(dark: bool) -> ui.GlassKnobs {
+    ui.GlassKnobs {
+        glass_opacity: 0.0
+        frost_opacity: 1.0
+        tint_alpha: 0.0
+        corner_radius: CORNER
+        tint_rgb: 0u32
+        style: .Regular
+        appearance: if dark { .Dark } else { .Light }
+    }
+}
+
+/// Puts blurred glass with rounded corners behind the panel and matches it to dark or light. Can be
+/// called again at any time, also while the panel is shown. False if the glass was refused.
+pub fn apply_look(mut sh: ui.Window, dark: bool) -> bool needs { ui.WindowHost } {
+    // The theme first: it is what the glass falls back to, and it also sets the window's shadow.
+    let _ = sh.set_theme(if dark { .Dark } else { .Light })
+    sh.set_glass(glass(dark))
+}
+
+/// Makes the panel `h` points high, its top edge staying where it is. True if the height changed:
+/// then draw and present before polling for events again, so that the new size and the new picture
+/// reach the screen together. Calling it with the height it already has costs nothing.
+pub fn fit(mut sh: ui.Window, mut w: ui.Scene<panel.Msg>, mut s: panel.State, h: f32) -> bool needs { ui.WindowHost } {
+    // Windows have whole-point sizes; the scene must have the same one.
+    let to = std.num.max<f32>(h, 10.0).ceil()
+    let was = w.vp()
+    if was.w == panel.W && was.h == to { return false }
+    sh.set_logical_size(panel.W.to_u32(), to.to_u32())
+    // The window sends no resize event for a change the program made, so the scene is told here.
+    w.input_with(mut s, ui.Input.Resize { width: panel.W, height: to }, panel.draw, panel.on)
+    // A resize alone only lays out the last drawing again.
+    w.invalidate()
+    true
+}
+
+/// Where the bottom-left corner of a `w` by `h` panel goes on a display whose free space is `area`
+/// (x, y, width, height; y goes up, as macOS has it). The top edge does not depend on `h`, so every
+/// summon opens at the same line, a little above the middle for a panel of the usual height. It is
+/// higher only on a display where a panel that grew to `panel.MAX_H` would reach below the bottom;
+/// if even that has no room, the top edge is the one that stays visible.
+pub fn origin(area: [f32; 4], w: f32, h: f32) -> (f32, f32) {
+    let x = area[0] + (area[2] - w) / 2.0
+    let usual = area[1] + (area[3] - panel.H) * 0.62 + panel.H
+    let top = std.num.min<f32>(std.num.max<f32>(usual, area[1] + panel.MAX_H), area[1] + area[3])
+    (x, top - h)
+}
+
+/// Loads OpenMono from the app bundle into this window. Each window needs its own call, before the
+/// first frame.
+pub fn load_faces(mut sh: ui.Window) -> Faces needs { ui.WindowHost, NativeSys } {
+    let .Some(regular) = resource("OpenMono-Regular.ttf") else { return Faces {} }
+    let .Some(bold) = resource("OpenMono-Bold.ttf") else { return Faces {} }
+    load_faces_from(mut sh, regular, bold)
+}
+
+/// `load_faces` with the font files named. Ligatures are off, so that a clip shows the characters
+/// that were copied: OpenMono would join `!=` or `->` into one sign.
+pub fn load_faces_from(mut sh: ui.Window, regular: str, bold: str) -> Faces needs { ui.WindowHost } {
+    if !sh.font(ui.FACE_USER, regular, 0u8) { return Faces {} }
+    let _ = sh.font_features(ui.FACE_USER, PLAIN)
+    if !sh.font(ui.FACE_USER + 1u8, bold, 3u8) { return Faces { regular: ui.FACE_USER, bold: ui.FACE_USER } }
+    let _ = sh.font_features(ui.FACE_USER + 1u8, PLAIN)
+    Faces { regular: ui.FACE_USER, bold: ui.FACE_USER + 1u8 }
+}

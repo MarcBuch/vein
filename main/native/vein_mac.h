@@ -1,4 +1,5 @@
-/* Native macOS bridge for Vein (clipboard, frontmost app, app launching, App Nap, sealed files).
+/* Native macOS bridge for Vein (clipboard, frontmost app, app launching, Finder, appearance, bundled
+ * files, App Nap, sealed files).
  *
  * Conventions: every byte buffer is (pointer, length) with explicit lengths, never NUL
  * terminated, and may contain NUL bytes. Output buffers are owned by the caller and are never
@@ -48,14 +49,36 @@ int64_t blood_vein_clip_write_marked(const uint8_t *board, uint64_t board_len,
 /* Tests only, named boards only: releases the board globally. */
 int32_t blood_vein_clip_release(const uint8_t *board, uint64_t board_len);
 
-/* Localized name of the frontmost app. *out_len is always the full length; the bytes are copied
- * only if they fit in out_cap. VEIN_NONE when there is no frontmost app. */
+/* Name of the frontmost app: its bundle's file name without ".app", as Vein lists apps, or the
+ * localized name if it has no such bundle. *out_len is always the full length; the bytes are
+ * copied only if they fit in out_cap. VEIN_NONE when there is no frontmost app. */
 int32_t blood_vein_front_app(uint8_t *out, uint64_t out_cap, uint64_t *out_len);
+
+/* Tests only: the name blood_vein_front_app gives for an app whose bundle is at path (empty for
+ * none) and whose localized name is `shown`. */
+int32_t blood_vein_listed_name(const uint8_t *path, uint64_t path_len, const uint8_t *shown, uint64_t shown_len,
+                               uint8_t *out, uint64_t out_cap, uint64_t *out_len);
 
 /* Starts opening the app bundle at path (activates it) and returns at once. VEIN_OK means the
  * request was queued; a failure while launching is printed to stderr from the completion
  * handler. VEIN_ERR for an unusable path. */
 int32_t blood_vein_open_app(const uint8_t *path, uint64_t path_len);
+
+/* Asks Finder to show the folder holding path with that item selected, and brings Finder to the
+ * front. VEIN_OK means Finder was asked. VEIN_ERR, and nothing opens, for a path that is not
+ * absolute or does not exist. */
+int32_t blood_vein_reveal(const uint8_t *path, uint64_t path_len);
+
+/* 1 if macOS is in dark mode now ("Auto" included), else 0. */
+int32_t blood_vein_dark_mode(void);
+
+/* 1 if Reduce Motion is on in the Accessibility settings, else 0. */
+int32_t blood_vein_reduce_motion(void);
+
+/* Full path of the file `name` (no folders) in the app bundle's Resources. VEIN_NONE when it is
+ * not there, as for a binary run outside its bundle. */
+int32_t blood_vein_resource(const uint8_t *name, uint64_t name_len,
+                            uint8_t *out, uint64_t out_cap, uint64_t *out_len);
 
 /* Opts out of App Nap for the rest of the process lifetime; idempotent. */
 void blood_vein_stay_ready(void);

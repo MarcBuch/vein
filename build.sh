@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 app=build/Vein.app
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 PATH="$HOME/.blood/bin:$PATH" blood build vein.main -o "$app/Contents/MacOS/vein"
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -19,5 +19,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
+# OpenMono, with its licence (SIL OFL 1.1). Before signing: the signature covers Resources.
+cp assets/fonts/OpenMono-Regular.ttf assets/fonts/OpenMono-Bold.ttf "$app/Contents/Resources/"
+cp assets/fonts/OFL.txt "$app/Contents/Resources/OpenMono-OFL.txt"
 codesign --force --sign - "$app"
 echo "built $app"

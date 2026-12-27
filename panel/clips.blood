@@ -79,8 +79,9 @@ priv fn clear_clips(mut c: Clips) {
 }
 
 /// Indexes of the clips that match `query`, newest first, at most `limit`. Every word of the
-/// query must occur in the text or the app name, ignoring case. An empty query matches all.
-pub fn find_clips(clips: Clips, query: str, limit: u64) -> Vec<u64> {
+/// query must occur in the text, or in the app name if `by_app`, ignoring case. An empty query
+/// matches all.
+pub fn find_clips(clips: Clips, query: str, limit: u64, by_app: bool) -> Vec<u64> {
     let out: Vec<u64> = []
     let words: Vec<str> = []
     for w in std.text.split_whitespace(query) { words.push(std.text.lower(w)) }
@@ -91,7 +92,7 @@ pub fn find_clips(clips: Clips, query: str, limit: u64) -> Vec<u64> {
             out.push(i)
             continue
         }
-        let app = std.text.lower(clips.items[i].app)
+        let app = if by_app { std.text.lower(clips.items[i].app) } else { "" }
         let slow = if cached { "" } else { std.text.lower(clips.items[i].text) }
         let all = for w in words {
             let in_text = if cached { clips.lower[i].contains(w) } else { slow.contains(w) }
@@ -142,6 +143,60 @@ pub fn clip_line(text: str, max_chars: u64) -> str {
         std.text.push_char(mut out, d.c)
         shown += 1
         if shown == max_chars - 1 { keep = out.len() }
+    }
+    out
+}
+
+/// The most characters `clip_lines` reads, so a huge clip costs no more than a small one.
+const MAX_READ: u64 = 2000
+/// How many bytes of space at the start `clip_lines` looks past.
+const MAX_LEAD: u64 = 100000
+
+/// The start of a clip as at most `max_lines` lines of at most `cols` cells, wrapped at words as
+/// a monospace font shows them. Wide characters take two cells and tabs become two spaces. Blank
+/// lines before the text are skipped; "…" at the end means there is more. At least one line.
+pub fn clip_lines(text: str, cols: u64, max_lines: u64) -> Vec<str> {
+    let clean = ""
+    // Bytes of `clean` up to its last visible character.
+    let ink: u64 = 0
+    let at: u64 = 0
+    let read: u64 = 0
+    while at < text.len() && read < MAX_READ && (ink > 0 || at < MAX_LEAD) {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        if ink > 0 { read += 1 }
+        // A return before a line feed is the same break.
+        if d.c == '\r' && at < text.len() && text.byte(at) == '\n' { continue }
+        if d.c == '\n' || d.c == '\r' {
+            if ink == 0 { clean.clear() } else { clean.push("\n") }
+        } else if d.c == '\t' {
+            if ink > 0 || clean.len() < cols { clean.push("  ") }
+        } else if gap(d.c) {
+            if ink > 0 || clean.len() < cols { clean.push(" ") }
+        } else {
+            std.text.push_char(mut clean, d.c)
+            ink = clean.len()
+        }
+    }
+    let more = at < text.len()
+    clean = clean[0..ink].clone()
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while out.len() < max_lines && from < clean.len() {
+        let end = clean.find_from("\n", from) catch { std.NotFound => clean.len() }
+        if end == from {
+            out.push("")
+            from += 1
+            continue
+        }
+        let b = ui.tokens.wrap_break(clean, from, end, cols)
+        out.push(clean[from..b.end].clone())
+        from = if b.next >= end { end + 1 } else { b.next }
+    }
+    if out.is_empty() { out.push("") }
+    if from < clean.len() || more {
+        let last = out.len() - 1
+        out[last] = ui.tokens.fit("${out[last]}…${if std.text.str_width(out[last]) < cols { "" } else { "…" }}", cols, .Right)
     }
     out
 }

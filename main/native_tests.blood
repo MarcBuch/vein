@@ -1,5 +1,5 @@
 // Tests use private, uniquely named pasteboards and explicit keys only: never the general
-// clipboard, the login keychain, or app launching.
+// clipboard, the login keychain, app launching, or a Finder window.
 namespace vein
 
 priv fn board(tag: str) -> str { "vein.test.${tag}.${std.perf.now_ns()}" }
@@ -150,5 +150,40 @@ test "bad key sizes and empty input never succeed and never reach the keychain" 
         assert seal_with([1u8, 2u8], std.bytes.of_str("x")) is .None
         assert unseal_with([1u8, 2u8], std.bytes.of_str("x")) is .None
         assert seal_with(std.bytes.of_str(repeated(33, 'k')), std.bytes.of_str("x")) is .None
+    }
+}
+
+test "Show in Finder refuses a path that isn't there, isn't absolute or isn't a path" {
+    provide { NativeSys } {
+        for path in ["", "/no/such/folder/Vein.app", "main/native.blood", "~/Desktop", "/tmp\0/x", repeated(5000, '/')] {
+            assert !show_in_finder(path)
+        }
+    }
+}
+
+test "a resource outside the bundle, or a name with a folder in it, is not found" {
+    provide { NativeSys } {
+        for name in ["", "OpenMono-Missing.ttf", "../Info.plist", "/etc/hosts", "."] {
+            assert resource(name) is .None
+        }
+    }
+}
+
+test "the appearance settings can be read again and again" {
+    provide { NativeSys } {
+        let dark = dark_mode()
+        let still = reduce_motion()
+        for _ in 0..100 {
+            assert dark_mode() == dark && reduce_motion() == still
+        }
+    }
+}
+
+test "the app in front has the name Vein lists it under" {
+    provide { NativeSys } {
+        assert listed_name("/Applications/Visual Studio Code.app", "Code") == "Visual Studio Code"
+        assert listed_name("/Applications/Zoom 5.0.app", "zoom") == "Zoom 5.0"
+        assert listed_name("/usr/local/bin/tool", "tool shown") == "tool shown"
+        assert listed_name("", "shown") == "shown" && listed_name("", "") == ""
     }
 }

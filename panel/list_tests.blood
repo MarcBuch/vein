@@ -1,0 +1,409 @@
+namespace panel
+
+/// The apps of `some_apps` and four clips, two of them with "s" in the text.
+priv fn mixed() -> (ui.Scene<Msg>, State) {
+    let s = State { apps: some_apps(), now: 1000 }
+    let _ = s.clips.add("first\n\tsecond\nthird", "Safari", 100)
+    let _ = s.clips.add("ssh host", "Term", 200)
+    let _ = s.clips.add("milk", "Q", 300)
+    let _ = s.clips.add("is it", "Q", 400)
+    let w = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    (move w, move s)
+}
+
+priv fn rows(s: State) -> str {
+    let out = ""
+    for r in s.hits { out.push(if r is .App(_) { "a" } else { "c" }) }
+    out
+}
+
+priv fn teach(mut s: State, query: str, name: str) {
+    for _ in 0..2u64 { s.picks.record(query, "/Applications/${name}.app") }
+}
+
+priv fn cmd(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) { pressed(mut w, mut s, key, ui.Mods { cmd: true }) }
+
+test "a blank query lists recent apps and never clips" {
+    let (w, s) = mixed()
+    assert s.hits.is_empty()
+    teach(mut s, "s", "Slack")
+    typed(mut w, mut s, "  ")
+    assert rows(s) == "a"
+    assert s.record("secret", "Safari", 1001) && rows(s) == "a"
+}
+
+test "typing lists up to six apps, then clips, in eight rows" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "s")
+    assert rows(s) == "aaaaaacc"
+    assert clip_at(s, 6) == "is it" && clip_at(s, 7) == "ssh host"
+    typed(mut w, mut s, "sh")
+    assert rows(s) == "c" && clip_at(s, 0) == "ssh host"
+}
+
+test "apps use the rows clips leave free, and clips the rows apps leave free" {
+    let s = State { apps: some_apps(), open: true, query: "s" }
+    s.refresh()
+    let apps = rows(s)
+    assert apps.len() > 6 && !apps.contains("c")
+    let _ = s.clips.add("is it", "Q", 1)
+    s.refresh()
+    assert rows(s) == "aaaaaaac" || rows(s) == "${apps}c"
+    for i in 0..20u64 { let _ = s.clips.add("notes ${i}", "Q", 1) }
+    s.query = "notes"
+    s.refresh()
+    assert rows(s) == "accccccc"
+    s.query = "s"
+    s.refresh()
+    assert rows(s) == "aaaaaacc"
+}
+
+test "Enter on a clip in the mixed list copies it, a click opens an app" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "s")
+    for _ in 0..7u64 { tap(mut w, mut s, .Down) }
+    tap(mut w, mut s, .Enter)
+    assert s.copy == .Some("ssh host") && s.launch is .None && !s.open && !s.picks_dirty
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "sa")
+    ui.dispatch_with(mut w, mut s, .Open(0), draw, on)
+    assert s.launch == .Some("/Applications/Safari.app") && s.picks_dirty && !s.open
+}
+
+test "a new copy leaves the rows of the mixed list as they are, with the menu open too" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "s")
+    for _ in 0..7u64 { tap(mut w, mut s, .Down) }
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    tap(mut w, mut s, .Down)
+    // Listing either copy would push out "ssh host", the last row.
+    assert s.record("sssh", "Q", 1001) && s.record("sss", "Q", 1002)
+    assert s.menu && s.act == 1 && s.sel == 7 && rows(s) == "aaaaaacc"
+    assert clip_at(s, 6) == "is it" && clip_at(s, 7) == "ssh host"
+    // The same text copied again moves in the history, not on the screen.
+    assert s.record("ssh host", "Q", 1003)
+    assert clip_at(s, 6) == "is it" && clip_at(s, 7) == "ssh host"
+    tap(mut w, mut s, .Enter)
+    assert s.open && s.hits.len() == 8 && !s.menu
+    for c in s.clips.items { assert c.text != "ssh host" }
+    typed(mut w, mut s, "s")
+    assert s.query == "ss" && rows(s).ends_with("cc") && clip_at(s, s.hits.len() - 2) == "sss"
+}
+
+test "a new copy never swaps the selected app for another" {
+    let s = State { apps: some_apps(), open: true, query: "s" }
+    s.refresh()
+    s.sel = s.hits.len() - 1
+    let was = s.selected_key().0
+    assert s.sel > 6 || s.hits.len() == 7
+    for i in 0..3u64 { let _ = s.record("s ${i}", "Q", 1) }
+    assert s.selected_key().0 == was
+}
+
+test "a clip that a new copy pushed out of the history loses its row" {
+    let s = State { open: true, query: "old" }
+    let _ = s.clips.add("old", "Q", 1)
+    for i in 0..199u64 { let _ = s.clips.add("x${i}", "Q", 1) }
+    s.refresh()
+    s.menu = true
+    assert s.hits.len() == 1 && s.record("new", "Q", 2)
+    assert s.hits.is_empty() && s.sel == 0 && !s.menu && s.selected() is .None
+}
+
+test "the search promises clips only if copies are recorded" {
+    let s = State {}
+    assert s.ask() == "Search apps and clips"
+    s.has_clips = false
+    assert s.ask() == "Open an app"
+}
+
+test "Cmd-Backspace deletes a clip in the mixed list and the field's text on an app" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "s")
+    for _ in 0..6u64 { tap(mut w, mut s, .Down) }
+    cmd(mut w, mut s, .Backspace)
+    assert s.query == "s" && s.dirty && s.clips.items.len() == 3
+    assert s.sel == 6 && clip_at(s, 6) == "ssh host"
+    tap(mut w, mut s, .Up)
+    cmd(mut w, mut s, .Backspace)
+    assert s.query.is_empty() && s.clips.items.len() == 3
+}
+
+test "Cmd-K opens the menu, whose keys leave the list alone" {
+    let (w, s) = mixed()
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    assert !s.menu
+    typed(mut w, mut s, "s")
+    tap(mut w, mut s, .Down)
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    assert s.menu && s.act == 0 && s.acts() == [.Open, .Reveal]
+    for _ in 0..3u64 { tap(mut w, mut s, .Down) }
+    assert s.act == 1 && s.sel == 1
+    tap(mut w, mut s, .Escape)
+    assert !s.menu && s.open && s.sel == 1 && s.query == "s"
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    assert s.menu && s.act == 0
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    assert !s.menu
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    typed(mut w, mut s, "a")
+    assert !s.menu && s.query == "sa"
+    tap(mut w, mut s, .Escape)
+    assert !s.open
+}
+
+test "Enter runs the menu's action: open, show in Finder" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "sa")
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Enter)
+    assert s.reveal == .Some("/Applications/Safari.app") && s.launch is .None && !s.open && !s.picks_dirty
+    s.reveal = .None
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert !s.menu
+    typed(mut w, mut s, "sa")
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    tap(mut w, mut s, .Enter)
+    assert s.launch == .Some("/Applications/Safari.app") && s.reveal is .None
+}
+
+test "Cmd-Enter shows an app in Finder without the menu, and does nothing on a clip" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "milk")
+    assert rows(s) == "c"
+    cmd(mut w, mut s, .Enter)
+    assert s.open && s.reveal is .None && s.copy is .None
+    tap(mut w, mut s, .Escape)
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "slack")
+    cmd(mut w, mut s, .Enter)
+    assert s.reveal == .Some("/Applications/Slack.app") && !s.open
+}
+
+test "the menu forgets a learned pick, and offers that only for the learned app" {
+    let (w, s) = mixed()
+    teach(mut s, "s", "Spotify")
+    typed(mut w, mut s, "s")
+    assert s.apps[index_of(s.apps, "/Applications/Spotify.app") ?? 0].name == "Spotify"
+    assert s.acts() == [.Open, .Reveal, .Forget]
+    tap(mut w, mut s, .Down)
+    assert s.acts() == [.Open, .Reveal]
+    tap(mut w, mut s, .Up)
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Enter)
+    assert s.open && !s.menu && s.picks_dirty && s.picks.learned("s") is .None
+    // Spotify stays selected where it now ranks.
+    assert s.selected_key().0 == "/Applications/Spotify.app" && s.sel == 2 && s.query == "s"
+}
+
+test "the menu of a clip copies and deletes" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "milk")
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    assert s.acts() == [.Copy, .Delete]
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Enter)
+    assert s.open && !s.menu && s.dirty && s.clips.items.len() == 3 && s.hits.is_empty()
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    cmd(mut w, mut s, .Backspace)
+    assert !s.menu && s.clips.items.len() == 2
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    tap(mut w, mut s, .Enter)
+    assert s.copy == .Some("ssh host") && !s.open
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+}
+
+test "clicks: Actions opens the menu, outside closes only it, and the keyboard stays in the field" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "sa")
+    let foot = H - FOOT_H / 2.0
+    click(mut w, mut s, W - 60.0, foot)
+    assert s.menu
+    click(mut w, mut s, 100.0, 90.0)
+    assert !s.menu && s.open && s.launch is .None
+    typed(mut w, mut s, "f")
+    assert s.query == "saf"
+    click(mut w, mut s, W - 60.0, foot)
+    // The last item, just above the menu's bottom edge.
+    click(mut w, mut s, W - 200.0, H - 60.0 - 7.0 - 20.0)
+    assert s.reveal == .Some("/Applications/Safari.app") && !s.open
+    s.reveal = .None
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "saf")
+    click(mut w, mut s, W - 200.0, foot)
+    assert s.launch == .Some("/Applications/Safari.app")
+}
+
+test "the panel grows only when a selected clip needs more than the eight rows" {
+    let (w, s) = mixed()
+    assert s.height() == H && H == 484.0
+    typed(mut w, mut s, "first")
+    assert rows(s) == "c" && s.row_height(0) == 88.0 && s.height() == H
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    for i in 0..9u64 { let _ = s.clips.add("line ${i}", "Q", 500) }
+    s.refresh()
+    assert s.height() == H
+    let _ = s.clips.add("1\n2\n3\n4\n5\n6\n7", "Q", 501)
+    s.refresh()
+    assert s.height() == MAX_H && MAX_H == H + 88.0
+    tap(mut w, mut s, .Down)
+    assert s.height() == H
+}
+
+test "only a query without matches makes the drop beat" {
+    let (w, s) = mixed()
+    assert !s.beating()
+    typed(mut w, mut s, "s")
+    assert !s.beating()
+    typed(mut w, mut s, "qq")
+    assert s.hits.is_empty() && s.beating()
+    s.still = true
+    assert !s.beating()
+    s.still = false
+    tap(mut w, mut s, .Escape)
+    assert !s.beating()
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    typed(mut w, mut s, "zzz")
+    assert s.beating()
+    let empty = State { apps: some_apps(), open: true, mode: .Clips, query: "zzz" }
+    empty.refresh()
+    assert !empty.beating()
+}
+
+priv fn lines(text: str, cols: u64, max_lines: u64) -> str { std.text.join(clip_lines(text, cols, max_lines), "|") }
+
+test "clip_lines keeps lines and indents, wraps at words and ends in an ellipsis if cut" {
+    assert lines("one", 10, 5) == "one"
+    assert lines("a {\n\tb\r\n}\n\n", 10, 5) == "a {|  b|}"
+    assert lines("\n  \n  x\n\ny", 10, 5) == "  x||y"
+    assert lines("the quick brown fox", 10, 5) == "the quick|brown fox"
+    assert lines("the quick brown fox", 10, 1) == "the quick…"
+    assert lines("abcdefghijkl", 5, 5) == "abcde|fghij|kl"
+    assert lines("abcdefghijkl", 5, 2) == "abcde|fghi…"
+    assert lines("1\n2\n3\n4\n5\n6", 5, 5) == "1|2|3|4|5…"
+    assert lines("日本語テキスト", 6, 5) == "日本語|テキス|ト"
+    assert lines("", 6, 5) == ""
+}
+
+test "clip_lines reads only the start of a huge clip" {
+    let big = ""
+    for _ in 0..100000u64 { big.push("word ") }
+    let out = clip_lines(big, 64, 5)
+    assert out.len() == 5 && out[4].ends_with("…")
+    let flat = ""
+    for _ in 0..100000u64 { flat.push("\u{301}") }
+    assert clip_lines(flat, 64, 5).len() <= 5
+}
+
+test "a clip shows its app's icon if that app is installed" {
+    let apps = some_apps()
+    assert app_named(apps, "safari") == .Some(0) && app_named(apps, "Saf") is .None && app_named(apps, "") is .None
+}
+
+test "once a row is chosen, more keys in the same batch do nothing until the next hotkey" {
+    for query in ["", "c"] {
+        let s = State { now: 5 }
+        for i in 0..5u64 { let _ = s.clips.add("c${i}", "Q", 1) }
+        let w = ui.Scene.open<Msg>(128, W, H)
+        ui.dispatch_with(mut w, mut s, if query.is_empty() { .SummonClips } else { .Summon }, draw, on)
+        ui.dispatch_with(mut w, mut s, .Type(query.clone()), draw, on)
+        tap(mut w, mut s, .Down)
+        tap(mut w, mut s, .Down)
+        tap(mut w, mut s, .Enter)
+        assert s.copy == .Some("c2") && !s.open
+        tap(mut w, mut s, .Enter)
+        cmd(mut w, mut s, .Backspace)
+        cmd(mut w, mut s, .Enter)
+        cmd(mut w, mut s, .Char { ch: 'k' })
+        assert s.copy == .Some("c2") && s.clips.items.len() == 5 && !s.menu && s.reveal is .None
+        tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+        tap(mut w, mut s, .Down)
+        tap(mut w, mut s, .Enter)
+        assert s.copy == .Some("c4") && !s.open
+    }
+}
+
+test "after opening or showing an app, more keys start and forget nothing" {
+    let (w, s) = mixed()
+    teach(mut s, "sa", "Safari")
+    typed(mut w, mut s, "sa")
+    cmd(mut w, mut s, .Enter)
+    assert s.reveal == .Some("/Applications/Safari.app") && !s.open
+    tap(mut w, mut s, .Enter)
+    ui.dispatch_with(mut w, mut s, .Menu, draw, on)
+    ui.dispatch_with(mut w, mut s, .Pick(2), draw, on)
+    assert s.launch is .None && !s.picks_dirty && s.picks.learned("sa") == .Some("/Applications/Safari.app")
+}
+
+test "a forgotten app that ranks below the rows shown takes the last app row and stays selected" {
+    let s = State { open: true, query: "s" }
+    for i in 0..12u64 { s.apps.push(App.new("S${i}${if i == 11 { "longer" } else { "" }}", "/p${i}")) }
+    for _ in 0..2u64 { s.picks.record("s", "/p11") }
+    s.refresh()
+    assert s.selected_key().0 == "/p11"
+    forget(mut s)
+    assert s.selected_key().0 == "/p11" && s.sel == 7 && s.hits.len() == 8
+    for i in 0..4u64 { let _ = s.clips.add("s${i}", "Q", 1) }
+    for _ in 0..2u64 { s.picks.record("s", "/p11") }
+    s.refresh()
+    forget(mut s)
+    assert s.selected_key().0 == "/p11" && s.sel == 5 && rows(s) == "aaaaaacc"
+}
+
+test "a copy that arrives while the mouse button is down does not change what the click picks" {
+    let s = State { now: 5 }
+    for i in 0..5u64 { let _ = s.clips.add("c${i}", "Q", 1) }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    ui.dispatch_with(mut w, mut s, .SummonClips, draw, on)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let y = BAR_H + 44.0 * 2.0 + 20.0
+    w.input_with(mut s, .Down { x: 200.0, y }, draw, on)
+    assert s.record("new", "Q", 2)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Up { x: 200.0, y }, draw, on)
+    assert s.copy == .Some("c2") && !s.open
+}
+
+test "clipboard mode lists a new copy at the next opening, or at once if it was empty" {
+    let (w, s) = opened_clips(12)
+    for _ in 0..11u64 { tap(mut w, mut s, .Down) }
+    assert s.record("new", "Q", 2) && s.hits.len() == 12 && s.top == 4
+    for _ in 0..6u64 { tap(mut w, mut s, .Up) }
+    // Deleting goes on with the next row, also with a copy waiting to be listed.
+    assert clip_at(s, 5) == "clip 6"
+    cmd(mut w, mut s, .Backspace)
+    assert s.clips.items.len() == 12 && s.sel == 5 && clip_at(s, 5) == "clip 5" && clip_at(s, 0) == "clip 11"
+    for _ in 0..2u64 { tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID }) }
+    assert clip_at(s, 0) == "new" && s.hits.len() == 12
+    let (_, empty) = opened_clips(0)
+    assert empty.hits.is_empty() && empty.record("first", "Q", 3)
+    assert empty.hits.len() == 1 && clip_at(empty, 0) == "first"
+}
+
+test "app mode matches a clip by its text, clipboard mode also by its app" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "safari")
+    assert rows(s) == "a"
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    typed(mut w, mut s, "safari")
+    assert rows(s) == "c" && clip_at(s, 0).starts_with("first")
+}
+
+test "a lone carriage return breaks the line, one before a line feed adds none" {
+    assert lines("one\rtwo\rthree", 10, 5) == "one|two|three"
+    assert lines("one\r\ntwo\r\r\nthree\r", 10, 5) == "one|two||three"
+    assert lines("\r\r x", 10, 5) == " x"
+}

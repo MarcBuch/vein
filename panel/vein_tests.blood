@@ -80,6 +80,58 @@ test "picks survive being saved, and broken lines are skipped" {
     assert Picks.from_text("nonsense\nquery\tx\n\n${text}").to_text() == text
 }
 
+/// The matched letters of `name` in brackets.
+priv fn stamped(name: str, query: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for h in matched(App.new(name, ""), query) {
+        out.push(name[at..h.from])
+        out.push("[${name[h.from..h.to]}]")
+        at = h.to
+    }
+    out.push(name[at..name.len()])
+    out
+}
+
+test "the matched letters are the ones the ranking went by" {
+    assert stamped("Notes", "notes") == "[Notes]"
+    assert stamped("Spotify", " SPOT ") == "[Spot]ify"
+    assert stamped("System Settings", "se") == "System [Se]ttings"
+    assert stamped("WhatsApp", "app") == "Whats[App]"
+    assert stamped("Visual Studio Code", "studio co") == "Visual [Studio Co]de"
+    assert stamped("Visual Studio Code", "vsc") == "[V]isual [S]tudio [C]ode"
+    assert stamped("T3 Code (Beta)", "tcb") == "[T]3 [C]ode ([B]eta)"
+    assert stamped("1Password", "pass") == "1[Pass]word"
+    assert stamped("Preview", "view") == "Pre[view]"
+    assert stamped("Spotify", "sptfy") == "[Sp]o[t]i[fy]"
+    assert stamped("Safari", "qqq") == "Safari"
+    assert stamped("Safari", "  ") == "Safari"
+}
+
+test "matched letters stay whole characters in names that aren't ASCII" {
+    assert stamped("Über Café", "über") == "[Über] Café"
+    assert stamped("Über Café", "caf") == "Über [Caf]é"
+    assert stamped("Über Café", "üc") == "[Ü]ber [C]afé"
+    assert stamped("Über Café", "fé") == "Über Ca[fé]"
+    assert stamped("Über Café", "üfé") == "[Ü]ber Ca[fé]"
+    assert stamped("日本語 メモ", "メモ") == "日本語 [メモ]"
+    // These change their length in lower case.
+    assert stamped("İzmir Haritası", "hari") == "İzmir [Hari]tası"
+    assert stamped("ẞtraße Karte", "karte") == "ẞtraße [Karte]"
+    assert stamped("İİ Safari", "afa") == "İİ S[afa]ri"
+}
+
+test "forgetting a pick leaves other queries and recent apps" {
+    let p = Picks {}
+    for _ in 0..2u64 { p.record("s", "/Applications/Spotify.app") }
+    for _ in 0..2u64 { p.record("n", "/Applications/Notion.app") }
+    assert p.forget("s") && !p.forget("s") && !p.forget("zz")
+    assert p.learned("s") is .None && p.learned("n") == .Some("/Applications/Notion.app")
+    assert p.recent.len() == 2
+    p.record("s", "/Applications/Spotify.app")
+    assert p.learned("s") is .None
+}
+
 priv fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) {
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)

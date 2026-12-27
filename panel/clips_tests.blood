@@ -8,7 +8,7 @@ priv fn texts(c: Clips) -> str {
 
 priv fn found(c: Clips, query: str) -> str {
     let out: Vec<str> = []
-    for i in find_clips(c, query, 100) { out.push("${i}") }
+    for i in find_clips(c, query, 100, true) { out.push("${i}") }
     std.text.join(out, ",")
 }
 
@@ -100,8 +100,8 @@ test "an empty query lists everything newest first, up to the limit" {
     for i in 0..5 { let _ = c.add("t${i}", "A", i.to_i64()) }
     assert found(c, "") == "0,1,2,3,4"
     assert found(c, "  \t ") == "0,1,2,3,4"
-    assert find_clips(c, "", 2).len() == 2
-    assert find_clips(c, "", 0).is_empty()
+    assert find_clips(c, "", 2, true).len() == 2
+    assert find_clips(c, "", 0, true).is_empty()
     assert found(Clips {}, "x") == ""
 }
 
@@ -116,7 +116,7 @@ test "every word must occur in the text or the app, in any case" {
     assert found(c, "  notes   monday ") == "2"
     assert found(c, "1password") == "1"
     assert found(c, "monday zebra") == ""
-    assert find_clips(c, "monday", 1).len() == 1
+    assert find_clips(c, "monday", 1, true).len() == 1
 }
 
 test "search is case-insensitive for Unicode and stays newest first" {

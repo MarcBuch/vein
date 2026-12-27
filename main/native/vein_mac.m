@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #if !__has_feature(objc_arc)
 #error "native/vein_mac.m must be compiled with -fobjc-arc"
@@ -129,16 +130,38 @@ int32_t blood_vein_clip_release(const uint8_t *board, uint64_t board_len) {
 
 /* ---- apps ---- */
 
+/* The name Vein lists an app under: its bundle's file name without ".app", else `shown`. */
+static NSString *listed_name(NSURL *bundle, NSString *shown) {
+    NSString *file = bundle.lastPathComponent;
+    if (file == nil || [file.pathExtension caseInsensitiveCompare:@"app"] != NSOrderedSame) return shown;
+    return file.stringByDeletingPathExtension;
+}
+
+static int32_t give_name(NSString *name, uint8_t *out, uint64_t out_cap, uint64_t *out_len) {
+    NSData *d = name == nil ? nil : [name dataUsingEncoding:NSUTF8StringEncoding];
+    if (d == nil || d.length == 0) return VEIN_NONE;
+    *out_len = (uint64_t)d.length;
+    if (out != NULL && (uint64_t)d.length <= out_cap) memcpy(out, d.bytes, d.length);
+    return VEIN_OK;
+}
+
 int32_t blood_vein_front_app(uint8_t *out, uint64_t out_cap, uint64_t *out_len) {
     if (out_len == NULL) return VEIN_ERR;
     *out_len = 0;
     @autoreleasepool {
-        NSString *name = [NSWorkspace sharedWorkspace].frontmostApplication.localizedName;
-        NSData *d = name == nil ? nil : [name dataUsingEncoding:NSUTF8StringEncoding];
-        if (d == nil || d.length == 0) return VEIN_NONE;
-        *out_len = (uint64_t)d.length;
-        if (out != NULL && (uint64_t)d.length <= out_cap) memcpy(out, d.bytes, d.length);
-        return VEIN_OK;
+        NSRunningApplication *app = [NSWorkspace sharedWorkspace].frontmostApplication;
+        return give_name(listed_name(app.bundleURL, app.localizedName), out, out_cap, out_len);
+    }
+}
+
+int32_t blood_vein_listed_name(const uint8_t *path, uint64_t path_len, const uint8_t *shown, uint64_t shown_len,
+                               uint8_t *out, uint64_t out_cap, uint64_t *out_len) {
+    if (out_len == NULL) return VEIN_ERR;
+    *out_len = 0;
+    @autoreleasepool {
+        NSString *p = utf8_string(path, path_len);
+        NSURL *url = p.length == 0 ? nil : [NSURL fileURLWithPath:p isDirectory:YES];
+        return give_name(listed_name(url, utf8_string(shown, shown_len)), out, out_cap, out_len);
     }
 }
 
@@ -160,6 +183,65 @@ int32_t blood_vein_open_app(const uint8_t *path, uint64_t path_len) {
                                error.localizedDescription.UTF8String);
                    }
                }];
+        return VEIN_OK;
+    }
+}
+
+/* The URL for an absolute path that exists (a dangling symlink counts: Finder shows it), or nil. */
+static NSURL *existing_url(const uint8_t *path, uint64_t path_len) {
+    if (path_len == 0 || path == NULL || path_len > 4096 || path[0] != '/' ||
+        memchr(path, 0, (size_t)path_len) != NULL) return nil;
+    NSString *p = utf8_string(path, path_len);
+    struct stat st;
+    if (p == nil || lstat(p.fileSystemRepresentation, &st) != 0) return nil;
+    return [NSURL fileURLWithPath:p isDirectory:S_ISDIR(st.st_mode)];
+}
+
+int32_t blood_vein_reveal(const uint8_t *path, uint64_t path_len) {
+    @autoreleasepool {
+        NSURL *url = existing_url(path, path_len);
+        if (url == nil) return VEIN_ERR;
+        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ url ]];
+        return VEIN_OK;
+    }
+}
+
+/* ---- appearance ---- */
+
+int32_t blood_vein_dark_mode(void) {
+    /* The global setting itself, not NSApp's appearance: that one waits for the run loop. It is
+     * "Dark" in dark mode and absent in light mode, "Auto" included. */
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+    CFTypeRef v = CFPreferencesCopyAppValue(CFSTR("AppleInterfaceStyle"), kCFPreferencesCurrentApplication);
+    if (v == NULL) return 0;
+    int32_t dark = CFGetTypeID(v) == CFStringGetTypeID() &&
+                   CFStringCompare((CFStringRef)v, CFSTR("Dark"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+    CFRelease(v);
+    return dark;
+}
+
+int32_t blood_vein_reduce_motion(void) {
+    @autoreleasepool {
+        return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion ? 1 : 0;
+    }
+}
+
+int32_t blood_vein_resource(const uint8_t *name, uint64_t name_len,
+                            uint8_t *out, uint64_t out_cap, uint64_t *out_len) {
+    if (out_len == NULL) return VEIN_ERR;
+    *out_len = 0;
+    @autoreleasepool {
+        if (name_len == 0 || name == NULL || name_len > 255 || memchr(name, 0, (size_t)name_len) != NULL) return VEIN_ERR;
+        NSString *n = utf8_string(name, name_len);
+        NSString *dir = [NSBundle mainBundle].resourcePath;
+        if (n == nil || dir == nil || [n containsString:@"/"] || [n hasPrefix:@"."]) return VEIN_ERR;
+        NSString *full = [dir stringByAppendingPathComponent:n];
+        BOOL is_dir = NO;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:full isDirectory:&is_dir] || is_dir) return VEIN_NONE;
+        NSData *d = [full dataUsingEncoding:NSUTF8StringEncoding];
+        if (d == nil || d.length > out_cap || out == NULL) return VEIN_NONE;
+        memcpy(out, d.bytes, d.length);
+        *out_len = (uint64_t)d.length;
         return VEIN_OK;
     }
 }

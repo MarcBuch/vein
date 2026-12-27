@@ -1,0 +1,71 @@
+// Offscreen windows only: nothing appears on the screen.
+namespace vein
+
+priv fn hidden() -> (ui.Window, ui.Scene<panel.Msg>) needs { ui.WindowHost } {
+    let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
+    w.prefer(.Instant)
+    (ui.Window.open(panel.W, panel.H, "Vein", .Dark, .Headless {}), move w)
+}
+
+test "OpenMono loads from its files, and a missing file falls back to the system's monospace" {
+    provide { ui.WindowHost, NativeSys } {
+        let (sh, w) = hidden()
+        defer sh.close()
+        defer w.close()
+        let regular = "assets/fonts/OpenMono-Regular.ttf"
+        let bold = "assets/fonts/OpenMono-Bold.ttf"
+        let both = load_faces_from(mut sh, regular, bold)
+        assert both.regular == ui.FACE_USER && both.bold == ui.FACE_USER + 1u8
+        let one = load_faces_from(mut sh, regular, "assets/fonts/none.ttf")
+        assert one.regular == ui.FACE_USER && one.bold == ui.FACE_USER
+        let none = load_faces_from(mut sh, "assets/fonts/none.ttf", bold)
+        assert none.regular == ui.FACE_MONO && none.bold == ui.FACE_MONO
+        // The test binary has no bundle around it.
+        assert load_faces(mut sh) == Faces {}
+    }
+}
+
+test "the look can switch between dark and light" {
+    provide { ui.WindowHost } {
+        let (sh, w) = hidden()
+        defer sh.close()
+        defer w.close()
+        assert apply_look(mut sh, true) && apply_look(mut sh, false) && apply_look(mut sh, true)
+        assert glass(true).corner_radius == CORNER && glass(false).corner_radius == CORNER
+        assert glass(true).appearance is .Dark
+        assert glass(false).appearance is .Light
+    }
+}
+
+test "fit gives the scene the new height once, in whole points" {
+    provide { ui.WindowHost } {
+        let (sh, w) = hidden()
+        defer sh.close()
+        defer w.close()
+        let s = panel.State {}
+        assert !fit(mut sh, mut w, mut s, panel.H)
+        assert fit(mut sh, mut w, mut s, 300.2)
+        assert w.vp().h == 301.0 && w.vp().w == panel.W
+        assert !fit(mut sh, mut w, mut s, 300.2) && !fit(mut sh, mut w, mut s, 301.0)
+        assert !(w.step_host_with(s, mut sh, panel.draw) is .Idle)
+        assert fit(mut sh, mut w, mut s, panel.H)
+        assert w.vp().h == panel.H
+    }
+}
+
+test "the panel's top edge is the same at every height, and the tallest panel stays on the display" {
+    // A usual display: the line depends only on the usual height.
+    let area: [f32; 4] = [100.0, 50.0, 1512.0, 900.0]
+    let usual = origin(area, panel.W, panel.H)
+    assert usual.0 == 486.0 && (usual.1 - 50.0 - (900.0 - panel.H) * 0.62).abs() < 0.01
+    for high in [panel.MAX_H, 600.0, 640.0, 900.0, 1400.0] {
+        let on: [f32; 4] = [0.0, 40.0, 1200.0, high]
+        let top = origin(on, panel.W, panel.H).1 + panel.H
+        let low = origin(on, panel.W, panel.MAX_H).1
+        assert (low + panel.MAX_H - top).abs() < 0.01
+        assert low >= 39.99 && top <= 40.01 + high
+    }
+    // Too small a display: the search field stays visible.
+    let small: [f32; 4] = [0.0, 40.0, 1200.0, 500.0]
+    assert origin(small, panel.W, panel.MAX_H).1 + panel.MAX_H == 540.0
+}

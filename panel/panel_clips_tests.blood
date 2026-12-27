@@ -31,6 +31,12 @@ priv fn clip_texts(s: State) -> str {
     std.text.join(out, "|")
 }
 
+/// The text of the clip in row `row`, or "" for an app.
+priv fn clip_at(s: State, row: u64) -> str {
+    let .Clip(i) = s.hits[row] else { return "" }
+    s.clips.items[i].text.clone()
+}
+
 test "each hotkey opens its mode, closes its own mode and switches from the other" {
     let s = State { apps: some_apps(), clips: history(3), now: 1000 }
     let w = ui.Scene.open<Msg>(128, W, H)
@@ -68,20 +74,20 @@ test "every opening or switch starts with an empty query" {
 
 test "clipboard mode lists newest first and filters as you type, also by app" {
     let (w, s) = opened_clips(6)
-    assert s.hits.len() == 6 && s.clips.items[s.hits[0]].text == "clip 5"
+    assert s.hits.len() == 6 && clip_at(s, 0) == "clip 5"
     typed(mut w, mut s, "clip 1")
-    assert s.hits.len() == 2 && s.clips.items[s.hits[0]].text == "clip 4" && s.clips.items[s.hits[1]].text == "clip 1"
+    assert s.hits.len() == 2 && clip_at(s, 0) == "clip 4" && clip_at(s, 1) == "clip 1"
     tap(mut w, mut s, .Escape)
     tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
     typed(mut w, mut s, "app2")
-    assert s.hits.len() == 2 && s.clips.items[s.hits[0]].text == "clip 5" && s.clips.items[s.hits[1]].text == "clip 2"
+    assert s.hits.len() == 2 && clip_at(s, 0) == "clip 5" && clip_at(s, 1) == "clip 2"
     typed(mut w, mut s, "x")
     assert s.hits.is_empty()
     tap(mut w, mut s, .Enter)
     assert s.open && s.copy is .None
 }
 
-test "app mode is unchanged: no clips, Cmd-Backspace edits the field" {
+test "Cmd-Backspace with an app selected edits the field and deletes no clip" {
     let s = State { apps: some_apps(), clips: history(3), now: 1000 }
     let w = ui.Scene.open<Msg>(128, W, H)
     tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
@@ -137,12 +143,12 @@ test "after a delete the selection stays in place, or moves to the last row" {
     tap(mut w, mut s, .Down)
     pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
     assert clip_texts(s) == "clip 4|clip 3|clip 1|clip 0" && s.sel == 2
-    assert s.clips.items[s.hits[s.sel]].text == "clip 1"
+    assert clip_at(s, s.sel) == "clip 1"
     tap(mut w, mut s, .Down)
     pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
     assert clip_texts(s) == "clip 4|clip 3|clip 1" && s.sel == 2
     pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
-    assert s.sel == 1 && s.clips.items[s.hits[s.sel]].text == "clip 3"
+    assert s.sel == 1 && clip_at(s, s.sel) == "clip 3"
     pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
     pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
     assert s.clips.items.is_empty() && s.hits.is_empty() && s.sel == 0
@@ -168,7 +174,7 @@ test "deleting from a filtered list removes that clip and not the one at the sam
     tap(mut w, mut s, .Down)
     pressed(mut w, mut s, .Backspace, ui.Mods { cmd: true })
     assert clip_texts(s) == "clip 5|clip 4|clip 3|clip 2|clip 0"
-    assert s.hits.len() == 1 && s.sel == 0 && s.clips.items[s.hits[0]].text == "clip 4"
+    assert s.hits.len() == 1 && s.sel == 0 && clip_at(s, 0) == "clip 4"
 }
 
 test "Enter and click reuse a clip: it is requested for the clipboard, moves to the top and the panel closes" {
@@ -200,14 +206,14 @@ test "reusing a clip twice in the same second changes nothing the second time" {
     assert s.copy == .Some("clip 1") && !s.dirty && s.clips.items.len() == 2
 }
 
-test "a new copy while the panel is open keeps the same clip selected" {
+test "a new copy while the panel is open keeps the same rows and the same clip selected" {
     let (w, s) = opened_clips(5)
     tap(mut w, mut s, .Down)
     tap(mut w, mut s, .Down)
-    assert s.clips.items[s.hits[s.sel]].text == "clip 2"
+    assert clip_at(s, s.sel) == "clip 2"
     assert s.record("fresh", "Safari", 1001)
     assert !s.record(" \n", "Safari", 1001)
-    assert s.hits.len() == 6 && s.sel == 3 && s.clips.items[s.hits[s.sel]].text == "clip 2"
+    assert s.hits.len() == 5 && s.sel == 2 && clip_at(s, s.sel) == "clip 2"
     assert s.dirty
     let s2 = State { apps: some_apps(), clips: history(2) }
     assert s2.record("x", "", 5) && s2.hits.is_empty()

@@ -1,0 +1,178 @@
+/// Blood's drop, drawn two ways: small and still in ordered dots, and large in characters with the
+/// light swinging round it. The functions here that return runs hold all of the shape and light;
+/// the `draw_` functions only place what they return.
+namespace panel
+
+/// The inks, from the highlight to the shadow. The lightest two depend on the appearance in the
+/// character drop.
+@derive(Eq, Copy)
+pub enum DropInk { White, Pink, Bright, Red, Deep }
+
+/// `n` dots of one ink in a row, starting at column `x`. One dot is one point.
+@derive(Copy)
+pub struct DropRun { x: u64, y: u64, n: u64, ink: DropInk }
+
+/// More runs than either size needs: the large one has 116.
+const DROP_RUNS: u64 = 128
+
+/// The first `n` of `runs` are used.
+pub struct DropDots { w: u64, h: u64, n: u64, runs: [DropRun; 128] }
+
+/// Both sizes are worked out by the compiler, so drawing one only reads a table.
+pub const DROP_BIG: DropDots = drop_dots(20, 28)
+pub const DROP_SMALL: DropDots = drop_dots(12, 17)
+
+const DROP_DITHER: [[f64; 4]; 4] = [[0.0, 8.0, 2.0, 10.0], [12.0, 4.0, 14.0, 6.0], [3.0, 11.0, 1.0, 9.0], [15.0, 7.0, 13.0, 5.0]]
+
+/// Half the drop's width at height `y`, both as parts of its height: a round tip, straight sides
+/// and a round belly.
+priv fn drop_half(y: f64) -> f64 {
+    if y < 0.0 || y > 1.0 { return 0.0 }
+    if y < 0.0219 { return drop_arc(0.00197, y - 0.0444) }
+    if y < 0.4717 { return 0.0383 + 0.5871 * (y - 0.0219) }
+    drop_arc(0.123, y - 0.6493)
+}
+
+/// Half the width of a circle at distance `d` from its centre; `rr` is its radius squared.
+priv fn drop_arc(rr: f64, d: f64) -> f64 { std.f64.sqrt(std.f64.max(0.0, rr - d * d)) }
+
+/// How brightly light from `(lx, ly, lz)` falls on the drop at `(x, y)`, as if it were solid; `r`
+/// is `drop_half(y)`. Negative light counts as 0.
+priv fn drop_lit(x: f64, y: f64, r: f64, lx: f64, ly: f64, lz: f64) -> f64 {
+    let nx = std.f64.clamp(x / std.f64.max(r, 0.000001), -1.0, 1.0)
+    let ny = -(drop_half(y + 0.01) - drop_half(y - 0.01)) / 0.02 * 0.9
+    let nz = std.f64.sqrt(1.0 - nx * nx)
+    let len = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+    std.f64.max(0.0, (nx * lx + ny * ly + nz * lz) / len)
+}
+
+/// The ink of the dot at column `i`, row `j` of a `w` by `h` drop.
+priv fn drop_dot(i: u64, j: u64, w: u64, h: u64) -> Option<DropInk> {
+    let tall = h.to_f64()
+    let y = (j.to_f64() + 0.5) / tall
+    let x = (i.to_f64() + 0.5 - w.to_f64() / 2.0) / tall
+    let r = drop_half(y)
+    if x.abs() > r + 0.15 / tall { return .None }
+    let gx = (x + 0.10) / 1.1
+    let gleam = std.f64.sqrt(gx * gx + (y - 0.53) * (y - 0.53))
+    if gleam < 0.042 { return .Some(.White) }
+    if gleam < 0.085 { return .Some(.Pink) }
+    let lit = drop_lit(x, y, r, -0.64, -0.40, 0.655)
+    let t = (DROP_DITHER[j % 4][i % 4] + 0.5) / 16.0
+    if lit <= 0.80 && 0.14 + lit * 1.15 <= t { return .None }
+    .Some(if lit > 0.80 - 0.22 * t { .Bright } else if lit > 0.26 { .Red } else { .Deep })
+}
+
+/// The dots of a drop `w` by `h` points large, row by row.
+pub fn drop_dots(w: u64, h: u64) -> DropDots {
+    let out = DropDots { w, h, n: 0, runs: [DropRun { x: 0, y: 0, n: 0, ink: .Deep }; 128] }
+    for j in 0..h {
+        for i in 0..w {
+            let .Some(ink) = drop_dot(i, j, w, h) else { continue }
+            if out.n > 0 {
+                let last = out.runs[out.n - 1]
+                if last.y == j && last.x + last.n == i && last.ink == ink {
+                    out.runs[out.n - 1] = DropRun { n: last.n + 1, ..last }
+                    continue
+                }
+            }
+            out.runs[out.n] = DropRun { x: i, y: j, n: 1, ink }
+            out.n += 1
+        }
+    }
+    out
+}
+
+/// The dotted drop, 20 by 28 points, or 12 by 17 when `small`. The large one is decoration; the
+/// small one marks an app the user's picks put first, and says so to accessibility.
+pub fn draw_drop(mut v: ui.View<Msg>, key: str, small: bool) {
+    let inks = drop_inks(true)
+    let dots: view DropDots = if small { DROP_SMALL } else { DROP_BIG }
+    v.stack(key, ui.Box { w: .Fixed(dots.w.to_f32()), h: .Fixed(dots.h.to_f32()) }) { mut v =>
+        if small { v.describe_image("You taught Vein this one") }
+        for i in 0..dots.n {
+            let r = dots.runs[i]
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x.to_f32(), r.y.to_f32(), r.n.to_f32(), 1.0), fill: inks[drop_ink_at(r.ink)] })
+        }
+    }
+}
+
+pub const ASCII_COLS: u64 = 22
+pub const ASCII_ROWS: u64 = 19
+/// Ticks in one turn of the light; the drop beats twice in it.
+pub const ASCII_TICKS: u64 = 48
+const ASCII_W: f32 = 146.0
+/// The size of the characters and the height of a row.
+const ASCII_PT: f32 = 11.0
+const ASCII_RAMP: str = ".:-=+*#%@"
+
+/// Neighbouring characters of one ink; `col` is the first one's column. Blanks belong to no run.
+pub struct AsciiRun { row: u64, col: u64, text: str, ink: DropInk }
+
+/// A smooth bump at `at`, for one beat.
+priv fn ascii_bump(t: f64, at: f64) -> f64 { std.f64.exp(-(t - at) * (t - at) / 0.002) }
+
+/// The character drop at `tick`, row by row.
+pub fn ascii_runs(tick: u64) -> Vec<AsciiRun> {
+    let t = (tick % ASCII_TICKS).to_f64() / ASCII_TICKS.to_f64()
+    let turn = -0.75 + 1.05 * std.f64.sin(t * 2.0 * 3.141592653589793)
+    let size = 0.94 + 0.06 * ascii_bump(t, 0.3) + 0.035 * ascii_bump(t, 0.44)
+    let lx = std.f64.sin(turn) * 0.9
+    let lz = std.f64.cos(turn) * 0.9
+    let rows = ASCII_ROWS.to_f64()
+    let out: Vec<AsciiRun> = Vec.with_capacity(100)
+    for j in 0..ASCII_ROWS {
+        let y = ((j.to_f64() + 0.5) / rows - 0.6) / size + 0.6
+        let r = drop_half(y)
+        if r <= 0.0 { continue }
+        let open = false
+        for i in 0..ASCII_COLS {
+            // A character is 0.6 as wide as it is high.
+            let x = (i.to_f64() + 0.5 - ASCII_COLS.to_f64() / 2.0) * 0.6 / rows / size
+            if x.abs() >= r + 0.12 / rows { continue }
+            let lit = drop_lit(x, y, r, lx, -0.42, lz)
+            let ink: DropInk = if lit > 0.988 { .White } else if lit > 0.955 { .Pink } else if lit > 0.55 { .Bright } else if lit > 0.12 { .Red } else { .Deep }
+            let step = std.num.min(8, (0.6 + lit * 8.4).to_u64())
+            let n = out.len()
+            // The characters of a row have no gap, so only the ink can end a run.
+            if !open || out[n - 1].ink != ink {
+                out.push(AsciiRun { row: j, col: i, text: "", ink })
+                open = true
+            }
+            let last = out.len() - 1
+            out[last].text.push(ASCII_RAMP[step..step + 1])
+        }
+    }
+    out
+}
+
+/// The large drop in characters, 146 by 209 points, in the monospaced `face`. It is decoration.
+/// Each run is placed by its column, so the grid holds whatever the width of the face.
+pub fn draw_ascii_drop(mut v: ui.View<Msg>, key: str, tick: u64, dark: bool, face: u8) {
+    let font = ui.Font { line_height: ASCII_PT, ..ui.Font.sized(ASCII_PT, face) }
+    let cell = v.measure_text("@@@@@@@@@@", font) / 10.0
+    let left = (ASCII_W - cell * ASCII_COLS.to_f32()) / 2.0
+    let inks = drop_inks(dark)
+    v.stack(key, ui.Box { w: .Fixed(ASCII_W), h: .Fixed(ASCII_PT * ASCII_ROWS.to_f32()) }) { mut v =>
+        for r in ascii_runs(tick) {
+            let at = ui.Rect.new(left + r.col.to_f32() * cell, r.row.to_f32() * ASCII_PT, r.text.len().to_f32() * cell + 1.0, ASCII_PT)
+            let _ = v.paint_text(r.text, ui.PaintText { at, color: inks[drop_ink_at(r.ink)], font })
+        }
+    }
+}
+
+priv fn drop_ink_at(ink: DropInk) -> u64 {
+    match ink { .White => 0, .Pink => 1, .Bright => 2, .Red => 3, .Deep => 4 }
+}
+
+/// The colour of each ink, in the order of `drop_ink_at`. On a light panel the highlight is pink,
+/// because white characters would vanish.
+priv fn drop_inks(dark: bool) -> [ui.Color; 5] {
+    [
+        ui.Color.from_rgb(if dark { 0xFBF1EC } else { 0xFF9AA8 }, 1.0),
+        ui.Color.from_rgb(if dark { 0xFF9AA8 } else { 0xFF7F91 }, 1.0),
+        ui.Color.from_rgb(0xF4475F, 1.0),
+        ui.Color.from_rgb(0xDC1F3A, 1.0),
+        ui.Color.from_rgb(0xA5152C, 1.0)
+    ]
+}

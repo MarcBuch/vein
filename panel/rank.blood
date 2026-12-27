@@ -16,25 +16,36 @@ priv fn is_break(c: std.text.Char) -> bool {
 
 priv fn is_upper(c: std.text.Char) -> bool { c >= 'A' && c <= 'Z' }
 
-/// Splits `name` into lowercased words, also at camel case: `WhatsApp` is `whats`, `app`.
-pub fn words_of(name: str) -> Vec<str> {
-    let out: Vec<str> = []
+/// A run of bytes in an app name.
+@derive(Eq, Copy)
+pub struct Span { from: u64, to: u64 }
+
+/// Where the words of `name` are. Words split at spaces and punctuation, also at camel case.
+priv fn word_spans(name: str) -> Vec<Span> {
+    let out: Vec<Span> = []
     let from: u64 = 0
     let at: u64 = 0
     let prev: std.text.Char = ' '
     while at < name.len() {
         let d = std.text.decode_char(name, at)
         if is_break(d.c) {
-            if at > from { out.push(std.text.lower(name[from..at])) }
+            if at > from { out.push(Span { from, to: at }) }
             from = at + d.len
         } else if is_upper(d.c) && !is_upper(prev) && at > from {
-            out.push(std.text.lower(name[from..at]))
+            out.push(Span { from, to: at })
             from = at
         }
         prev = d.c
         at += d.len
     }
-    if at > from { out.push(std.text.lower(name[from..at])) }
+    if at > from { out.push(Span { from, to: at }) }
+    out
+}
+
+/// Splits `name` into lowercased words, also at camel case: `WhatsApp` is `whats`, `app`.
+pub fn words_of(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in word_spans(name) { out.push(std.text.lower(name[w.from..w.to])) }
     out
 }
 
@@ -58,6 +69,71 @@ priv fn tier_of(a: App, q: str) -> Option<u64> {
     if q.len() >= 2 && a.initials.starts_with(q) { return .Some(3) }
     if a.lower.contains(q) { return .Some(4) }
     .None
+}
+
+/// The letters of `a.name` that `query` matched, as runs in order, for the same reason `tier_of`
+/// gives. Empty if it doesn't match.
+pub fn matched(a: App, query: str) -> Vec<Span> {
+    let none: Vec<Span> = []
+    let q = normal(query)
+    if q.is_empty() { return none }
+    // First as runs in `a.lower`, which is what the tiers read.
+    let runs: Vec<Span> = []
+    match tier_of(a, q) {
+        .Some(0) | .Some(1) => runs.push(Span { from: 0, to: q.len() })
+        .Some(2) => {
+            for w in word_spans(a.name) {
+                if !std.text.lower(a.name[w.from..w.to]).starts_with(q) { continue }
+                let from = std.text.lower(a.name[0..w.from]).len()
+                runs.push(Span { from, to: from + q.len() })
+                break
+            }
+            if runs.is_empty() {
+                let from = (a.lower.find(" ${q}") catch { std.NotFound => return none }) + 1
+                runs.push(Span { from, to: from + q.len() })
+            }
+        }
+        .Some(3) => {
+            let left = q.len()
+            for w in word_spans(a.name) {
+                if left == 0 { break }
+                let from = std.text.lower(a.name[0..w.from]).len()
+                let n = std.text.decode_char(a.lower, from).len
+                runs.push(Span { from, to: from + n })
+                left = left.saturating_sub(n)
+            }
+        }
+        .Some(_) => {
+            let from = a.lower.find(q) catch { std.NotFound => return none }
+            runs.push(Span { from, to: from + q.len() })
+        }
+        .None => {
+            let m = fuzzy.Matcher.new(.Insensitive)
+            let .Some(hit) = m.match_indices(q, a.lower) else { return none }
+            for p in hit.positions { runs.push(Span { from: p, to: p + 1 }) }
+        }
+    }
+    in_name(a, runs)
+}
+
+/// Turns runs in `a.lower` into runs of whole characters in `a.name`; a character can have
+/// another length in lower case.
+priv fn in_name(a: App, runs: Vec<Span>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let at: u64 = 0
+    let low: u64 = 0
+    while at < a.name.len() {
+        let end = at + std.text.decode_char(a.name, at).len
+        let low_end = low + std.text.lower(a.name[at..end]).len()
+        let hit = for r in runs { if r.from < low_end && r.to > low { break true } } else { false }
+        if hit {
+            let last = out.len()
+            if last > 0 && out[last - 1].to == at { out[last - 1].to = end } else { out.push(Span { from: at, to: end }) }
+        }
+        at = end
+        low = low_end
+    }
+    out
 }
 
 @derive(Copy)
@@ -105,5 +181,13 @@ pub fn search(apps: [App], picks: Picks, query: str, limit: u64) -> Vec<u64> {
 
 pub fn index_of(apps: [App], path: str) -> Option<u64> {
     for i in 0..apps.len { if apps[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// The app called `name`, in any case.
+pub fn app_named(apps: [App], name: str) -> Option<u64> {
+    if name.is_empty() { return .None }
+    let low = std.text.lower(name)
+    for i in 0..apps.len { if apps[i].lower == low { return .Some(i) } }
     .None
 }

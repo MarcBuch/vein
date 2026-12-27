@@ -51,6 +51,16 @@ pub fn Picks.record(mut p: Picks, q: str, path: str) {
     p.learned_for.push(Pick { query: q.clone(), rival: path.clone() })
 }
 
+/// Unlearns the normalized query `q`; false if there was nothing to forget. Recent apps stay.
+pub fn Picks.forget(mut p: Picks, q: str) -> bool {
+    for i in 0..p.learned_for.len() {
+        if p.learned_for[i].query != q { continue }
+        let _ = p.learned_for.try_remove(i)
+        return true
+    }
+    false
+}
+
 /// One tab-separated line per entry, so the file can be read and edited by hand.
 pub fn Picks.to_text(p: Picks) -> str {
     let out = ""
