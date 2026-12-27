@@ -1,0 +1,81 @@
+namespace vein
+
+priv fn some_apps() -> Vec<App> {
+    let out: Vec<App> = []
+    for n in ["Safari", "Slack", "Spotify", "System Settings", "Visual Studio Code", "WhatsApp", "1Password", "Notes", "Notion", "T3 Code (Beta)"] {
+        out.push(App.new(n, "/Applications/${n}.app"))
+    }
+    out
+}
+
+priv fn names(query: str, picks: Picks) -> str {
+    let apps = some_apps()
+    let out: Vec<str> = []
+    for i in search(apps, picks, query, 8) { out.push(apps[i].name.clone()) }
+    std.text.join(out, ",")
+}
+
+priv fn first(query: str) -> str { (names(query, Picks {})).split(",")[0].clone() }
+
+test "words split at spaces, punctuation and camel case" {
+    assert std.text.join(words_of("Visual Studio Code"), "|") == "visual|studio|code"
+    assert std.text.join(words_of("WhatsApp"), "|") == "whats|app"
+    assert std.text.join(words_of("T3 Code (Beta)"), "|") == "t3|code|beta"
+    assert std.text.join(words_of("Über Café"), "|") == "über|café"
+    assert words_of("").is_empty()
+}
+
+test "whole names, starts, words, initials, parts and scattered letters all match" {
+    assert first("notes") == "Notes"
+    assert first("spot") == "Spotify"
+    assert first("settings") == "System Settings"
+    assert first("studio co") == "Visual Studio Code"
+    assert first("vsc") == "Visual Studio Code"
+    assert first("app") == "WhatsApp"
+    assert first("pass") == "1Password"
+    assert first("sptfy") == "Spotify"
+    assert first(" SAFARI ") == "Safari"
+    assert names("qqq", Picks {}) == ""
+}
+
+test "the same query always gives the same order" {
+    assert names("s", Picks {}) == names("s", Picks {})
+    assert names("s", Picks {}).starts_with("Slack,Safari,Spotify,System Settings,Visual Studio Code")
+}
+
+test "two picks in a row teach a query, one stray pick doesn't undo it" {
+    let p = Picks {}
+    let spotify = "/Applications/Spotify.app"
+    let safari = "/Applications/Safari.app"
+    p.record("s", spotify)
+    assert names("s", p).starts_with("Slack")
+    p.record("s", spotify)
+    assert names("s", p).starts_with("Spotify,Slack")
+    p.record("s", safari)
+    assert names("s", p).starts_with("Spotify")
+    p.record("s", spotify)
+    p.record("s", safari)
+    assert names("s", p).starts_with("Spotify")
+    p.record("s", safari)
+    assert names("s", p).starts_with("Safari")
+    assert names("sl", p).starts_with("Slack")
+}
+
+test "an empty query lists recent apps, newest first, without repeats or deleted apps" {
+    let p = Picks {}
+    p.record("n", "/Applications/Notes.app")
+    p.record("x", "/Applications/Gone.app")
+    p.record("s", "/Applications/Slack.app")
+    p.record("n", "/Applications/Notes.app")
+    assert names("", p) == "Notes,Slack"
+}
+
+test "picks survive being saved, and broken lines are skipped" {
+    let p = Picks {}
+    p.record("s", "/Applications/Slack.app")
+    p.record("s", "/Applications/Slack.app")
+    p.record("s", "/Applications/Safari.app")
+    let text = p.to_text()
+    assert Picks.from_text(text).to_text() == text
+    assert Picks.from_text("nonsense\nquery\tx\n\n${text}").to_text() == text
+}

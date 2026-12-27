@@ -1,0 +1,74 @@
+/// What you chose before. An app is learned for a query after two picks in a row, and is only
+/// replaced when you pick a different one twice in a row.
+namespace vein
+
+const MAX_RECENT: u64 = 8
+const MAX_LEARNED: u64 = 2000
+
+pub struct Pick {
+    pub query: str
+    /// The learned app, or empty.
+    pub path: str = ""
+    /// The app picked last time if it isn't the learned one, or empty.
+    pub rival: str = ""
+}
+
+pub struct Picks {
+    pub learned_for: Vec<Pick> = []
+    /// Newest first.
+    pub recent: Vec<str> = []
+}
+
+pub fn Picks.learned(p: Picks, q: str) -> Option<str> {
+    for k in p.learned_for {
+        if k.query == q && !k.path.is_empty() { return .Some(k.path.clone()) }
+    }
+    .None
+}
+
+/// Records that `path` was opened from the normalized query `q`.
+pub fn Picks.record(mut p: Picks, q: str, path: str) {
+    let recent: Vec<str> = [path.clone()]
+    for r in p.recent {
+        if recent.len() >= MAX_RECENT { break }
+        if r != path { recent.push(r.clone()) }
+    }
+    p.recent = move recent
+    if q.is_empty() { return }
+    for i in 0..p.learned_for.len() {
+        if p.learned_for[i].query != q { continue }
+        if p.learned_for[i].path == path {
+            p.learned_for[i].rival = ""
+        } else if p.learned_for[i].rival == path {
+            p.learned_for[i].path = path.clone()
+            p.learned_for[i].rival = ""
+        } else {
+            p.learned_for[i].rival = path.clone()
+        }
+        return
+    }
+    if p.learned_for.len() >= MAX_LEARNED { let _ = p.learned_for.try_remove(0) }
+    p.learned_for.push(Pick { query: q.clone(), rival: path.clone() })
+}
+
+/// One tab-separated line per entry, so the file can be read and edited by hand.
+pub fn Picks.to_text(p: Picks) -> str {
+    let out = ""
+    for r in p.recent { out.push("recent\t${r}\n") }
+    for k in p.learned_for { out.push("query\t${k.query}\t${k.path}\t${k.rival}\n") }
+    out
+}
+
+/// Reads `to_text`'s format and skips lines it doesn't understand.
+pub fn Picks.from_text(text: str) -> Picks {
+    let p = Picks {}
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f.len() == 2 && f[0] == "recent" {
+            p.recent.push(f[1].clone())
+        } else if f.len() == 4 && f[0] == "query" {
+            p.learned_for.push(Pick { query: f[1].clone(), path: f[2].clone(), rival: f[3].clone() })
+        }
+    }
+    p
+}
