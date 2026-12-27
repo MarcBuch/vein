@@ -1,0 +1,155 @@
+/// Native macOS bridge: clipboard, frontmost app, app launching, App Nap, and sealed files.
+/// Thin safe wrappers over `native/vein_mac.m` (ARC); the C layer never truncates, never returns
+/// memory the caller must free, and fails closed.
+///
+/// Callers `provide { NativeSys }`. Functions ending in `_in`/`_with` take a pasteboard name or
+/// a key override so tests never touch the general clipboard or the login keychain.
+namespace vein
+
+priv const OK: i32 = 0i32
+priv const CLIP_MAX: u64 = 100000u64
+priv const KEY_BYTES: u64 = 32u64
+priv const SEAL_MAX: u64 = 67108864u64
+priv const NAME_CAP: u64 = 4096u64
+
+/// Raw C ABI of `native/vein_mac.h`. Use the wrappers below.
+pub extern service NativeSys {
+    fn clip_change(board: [u8]) -> i64 = "blood_vein_clip_change"
+    fn clip_read(board: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_clip_read"
+    fn clip_write(board: [u8], text: [u8]) -> i64 = "blood_vein_clip_write"
+    fn clip_write_marked(board: [u8], text: [u8], kind: [u8], data: [u8]) -> i64 = "blood_vein_clip_write_marked"
+    fn clip_release(board: [u8]) -> i32 = "blood_vein_clip_release"
+    fn front_app(mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_front_app"
+    fn open_app(path: [u8]) -> i32 = "blood_vein_open_app"
+    fn stay_ready() = "blood_vein_stay_ready"
+    fn seal(key: [u8], input: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_seal"
+    fn unseal(key: [u8], input: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_unseal"
+}
+
+/// Copies the first `n` bytes of `buf` into an owned vector.
+priv fn take_bytes(buf: std.bytes.Bytes, n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(n)
+    v.push_bytes(buf.view_of()[0u64..n])
+    v
+}
+
+/// A named board is for tests: never empty (that would mean the general clipboard).
+priv fn named(board: str) -> bool { !board.is_empty() && board.len() <= 256u64 }
+
+// ---- clipboard ----
+
+/// The general pasteboard's change count. Cheap; poll it to notice copies.
+pub fn clip_change() -> i64 needs { NativeSys } { NativeSys.clip_change("") }
+
+/// The change count of a named private pasteboard, or -1 for a refused name (empty or system).
+pub fn clip_change_in(board: str) -> i64 needs { NativeSys } {
+    if !named(board) { return -1 }
+    NativeSys.clip_change(board)
+}
+
+priv fn read_board(board: str) -> Option<str> needs { NativeSys } {
+    let buf = std.bytes.Bytes.zeroed(CLIP_MAX)
+    let n: u64 = 0u64
+    let dst: [u8] = buf.slice_mut(0u64, CLIP_MAX)
+    let rc: i32 = NativeSys.clip_read(board, mut dst, mut n)
+    if rc != OK || n == 0u64 || n > CLIP_MAX { return .None }
+    let v = take_bytes(buf, n)
+    try { .Some(std.bytes.to_str(v.view_of())?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The general clipboard's plain text, or `.None` when it holds any concealed, transient,
+/// auto-generated, 1Password or file-URL item (checked before any contents are read), has no
+/// text, empty text, or more than 100,000 UTF-8 bytes. Text may contain NUL bytes.
+pub fn clip_read() -> Option<str> needs { NativeSys } { read_board("") }
+
+/// Like `clip_read` for a named private pasteboard; `.None` for a refused name.
+pub fn clip_read_in(board: str) -> Option<str> needs { NativeSys } {
+    if !named(board) { return .None }
+    read_board(board)
+}
+
+/// Replaces the general clipboard with `text` and returns the new change count (-1 on failure).
+pub fn clip_write(text: str) -> i64 needs { NativeSys } { NativeSys.clip_write("", text) }
+
+/// Like `clip_write` for a named private pasteboard (-1 for a refused name).
+pub fn clip_write_in(board: str, text: str) -> i64 needs { NativeSys } {
+    if !named(board) { return -1 }
+    NativeSys.clip_write(board, text)
+}
+
+/// Tests: writes `text` plus a second item of pasteboard type `kind` holding `data` (for example
+/// "org.nspasteboard.ConcealedType") to a named private pasteboard. Never the general one.
+pub fn clip_write_marked_in(board: str, text: str, kind: str, data: str) -> i64 needs { NativeSys } {
+    if !named(board) { return -1 }
+    NativeSys.clip_write_marked(board, text, kind, data)
+}
+
+/// Tests: releases a named private pasteboard.
+pub fn clip_release_in(board: str) needs { NativeSys } {
+    if named(board) { let _ = NativeSys.clip_release(board) }
+}
+
+// ---- apps ----
+
+/// Localized name of the frontmost app, or "" when there is none.
+pub fn front_app() -> str needs { NativeSys } {
+    let cap: u64 = 512u64
+    loop (attempt: u64 = 0u64) {
+        let buf = std.bytes.Bytes.zeroed(cap)
+        let n: u64 = 0u64
+        let dst: [u8] = buf.slice_mut(0u64, cap)
+        let rc: i32 = NativeSys.front_app(mut dst, mut n)
+        if rc != OK || n == 0u64 { break "" }
+        if n > cap {
+            if attempt >= 2u64 || n > 1048576u64 { break "" }
+            cap = n
+            continue(attempt + 1u64)
+        }
+        let v = take_bytes(buf, n)
+        break std.bytes.to_str(v.view_of()) ?? ""
+    }
+}
+
+/// Starts opening the app bundle at `path` (and activates it) and returns at once; never blocks.
+/// True means the request was queued; a launch failure is printed to stderr later.
+pub fn open_app(path: str) -> bool needs { NativeSys } { NativeSys.open_app(path) == OK }
+
+/// Opts the process out of App Nap for its whole lifetime (system sleep stays allowed).
+pub fn stay_ready() needs { NativeSys } { NativeSys.stay_ready() }
+
+// ---- sealed files ----
+
+priv fn run_seal(key: [u8], data: [u8], open: bool) -> Option<Vec<u8>> needs { NativeSys } {
+    if data.len() > SEAL_MAX { return .None }
+    // Sealed size is 1 + 16 + padded ciphertext + 32; unsealed is never larger than the input.
+    let cap: u64 = if open { data.len() } else { 49u64 + (data.len() / 16u64 + 1u64) * 16u64 }
+    if cap == 0u64 { return .None }
+    let buf = std.bytes.Bytes.zeroed(cap)
+    let n: u64 = 0u64
+    let dst: [u8] = buf.slice_mut(0u64, cap)
+    let rc: i32 = if open { NativeSys.unseal(key, data, mut dst, mut n) } else { NativeSys.seal(key, data, mut dst, mut n) }
+    if rc != OK || n > cap { return .None }
+    .Some(take_bytes(buf, n))
+}
+
+/// Seals `data` for the history file: AES-256-CBC with a random IV, then HMAC-SHA256 over
+/// version, IV and ciphertext (separate keys derived from a 256-bit master key kept in the login
+/// keychain as "Vein Clipboard" / "clipboard-history"). `.None` on any failure; never plaintext.
+pub fn seal(data: [u8]) -> Option<Vec<u8>> needs { NativeSys } { run_seal("", data, false) }
+
+/// Verifies then decrypts what `seal` produced. `.None` if tampered, truncated, from another key
+/// or version, or if the key cannot be read.
+pub fn unseal(data: [u8]) -> Option<Vec<u8>> needs { NativeSys } { run_seal("", data, true) }
+
+/// `seal` with an explicit 32-byte master key; never touches the keychain (`.None` for any other
+/// key length).
+pub fn seal_with(key: [u8], data: [u8]) -> Option<Vec<u8>> needs { NativeSys } {
+    if key.len() != KEY_BYTES { return .None }
+    run_seal(key, data, false)
+}
+
+/// `unseal` with an explicit 32-byte master key; never touches the keychain.
+pub fn unseal_with(key: [u8], data: [u8]) -> Option<Vec<u8>> needs { NativeSys } {
+    if key.len() != KEY_BYTES { return .None }
+    run_seal(key, data, true)
+}
