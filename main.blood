@@ -94,15 +94,6 @@ priv fn save_history(home: str, s: State) needs { std.sys.Fs, std.sys.Stdio, Nat
     }
 }
 
-/// Starts or switches to the app. The shell exits at once and macOS's `open` finishes on its own,
-/// so a slow app can't hold up the next summon.
-priv fn launch(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("/bin/sh")
-    cmd.args = ["-c", "/usr/bin/open -a \"$0\" >/dev/null 2>&1 &", path.clone()]
-    cmd.timeout_ns = 2_000_000_000
-    let _ = std.sys.Process.run_status(cmd)?
-}
-
 /// Centers the panel on the display with the pointer, a little above the middle.
 priv fn place(mut sh: ui.Window) needs { ui.WindowHost } {
     let .Some(d) = sh.display_at_pointer() else { return }
@@ -135,7 +126,7 @@ priv struct Opts {
 }
 
 priv fn run(home: str, o: Opts) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, NativeSys }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, NativeSys }
 {
     let sh = ui.Window.open(W, H, "Vein", .Dark, .FloatingPanel { start_hidden: true })
     if !sh.is_open() {
@@ -144,6 +135,7 @@ priv fn run(home: str, o: Opts) -> u8
     }
     defer sh.close()
     let _ = sh.set_dock_icon_visible(false)
+    stay_ready()
     // Both hotkeys first: loading the history can wait on a keychain prompt.
     if !sh.register_hotkey(HOTKEY_ID, SPACE_KEY, o.mods) {
         std.sys.Stdio.eprintln("vein: another app already uses this hotkey")
@@ -168,12 +160,12 @@ priv fn run(home: str, o: Opts) -> u8
         } else {
             std.sys.Stdio.eprintln("vein: can't read clips.sealed, so the clipboard history is kept in memory for this run only")
         }
-        stay_ready()
     }
     let loaded = load_picks(home)
     let can_save = loaded is .Some(_)
     if !can_save { std.sys.Stdio.eprintln("vein: can't read picks.tsv, so new picks won't be saved") }
-    let s = State { apps: installed(home), picks: loaded ?? Picks {}, clips: move history }
+    let seen: Vec<Seen> = []
+    let s = State { apps: installed_seen(home, mut seen), picks: loaded ?? Picks {}, clips: move history }
     s.refresh()
     let w = ui.Scene.open<Msg>(128, W, H)
     defer w.close()
@@ -219,7 +211,9 @@ priv fn run(home: str, o: Opts) -> u8
             shown = false
         }
         if s.launch is .Some(path) {
-            launch(path) catch { _ => std.sys.Stdio.eprintln("vein: could not open ${path}") }
+            // The panel is out first, so the app in front has the keyboard back; macOS then brings
+            // the launched app to the front. Starting it only queues the request.
+            if !open_app(path) { std.sys.Stdio.eprintln("vein: could not open ${path}") }
             if can_save {
                 save_picks(home, s.picks) catch { _ => std.sys.Stdio.eprintln("vein: could not save your picks") }
             }
@@ -241,7 +235,8 @@ priv fn run(home: str, o: Opts) -> u8
         }
         if s.open && !shown {
             // Rescanning here means a just-installed app is there, and rows can't move once shown.
-            if s.mode is .Apps { s.apps = installed(home) }
+            // Only when a folder changed: checking that is one `stat` per folder.
+            if s.mode is .Apps && changed(seen) { s.apps = installed_seen(home, mut seen) }
             if clips_on { let _ = capture(mut s, mut watch) }
             s.refresh()
             w.invalidate()
@@ -329,18 +324,39 @@ priv fn report(what: str, move took: Vec<u64>) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("${what}: median ${ms(took[n / 2])}, slowest ${ms(took[n - 1])} (${n} runs)")
 }
 
+/// Like `report`, in microseconds, for work too short for tenths of a millisecond.
+priv fn report_us(what: str, move took: Vec<u64>) needs { std.sys.Stdio } {
+    took.sort()
+    let n = took.len()
+    std.sys.Stdio.eprintln("${what}: median ${took[n / 2] / 1000} us, slowest ${took[n - 1] / 1000} us (${n} runs)")
+}
+
 /// Times the work behind a summon (scan, rank, draw, submit) and behind each typed letter.
 priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let (sh, w, s) = offscreen(home)
     defer sh.close()
     defer w.close()
     paint_offscreen(s, mut sh, mut w)
-    std.sys.Stdio.eprintln("${s.apps.len()} apps")
+    let seen: Vec<Seen> = []
+    s.apps = installed_seen(home, mut seen)
+    std.sys.Stdio.eprintln("${s.apps.len()} apps in ${seen.len()} folders")
+    let scans: Vec<u64> = []
+    let checks: Vec<u64> = []
+    for _ in 0..50u64 {
+        let t0 = std.sys.Clock.now()
+        let _ = installed_seen(home, mut seen)
+        scans.push(std.sys.Clock.now() - t0)
+        let t1 = std.sys.Clock.now()
+        let _ = changed(seen)
+        checks.push(std.sys.Clock.now() - t1)
+    }
+    report_us("folder scan", move scans)
+    report_us("folder check", move checks)
     let summon: Vec<u64> = []
     let keys: Vec<u64> = []
     for _ in 0..50u64 {
         let t0 = std.sys.Clock.now()
-        s.apps = installed(home)
+        if changed(seen) { s.apps = installed_seen(home, mut seen) }
         s.open = false
         ui.dispatch_with(mut w, mut s, .Summon, draw, on)
         w.invalidate()
@@ -367,10 +383,12 @@ pub fn main() -> u8 {
         while i < args.len() {
             let left = args.len() - i - 1
             if args[i] == "--bench" { return bench(home) }
-            if args[i] == "--bench-live" { o.presses = 21; o.timing = true; return run(home, o) }
             if args[i] == "--shot" && left >= 2 { return shot(home, args[i + 1], args[i + 2]) }
             if args[i] == "--shot-clips" && left >= 2 { return shot_clips(args[i + 1], args[i + 2]) }
             if args[i] == "--timing" {
+                o.timing = true
+            } else if args[i] == "--bench-live" {
+                o.presses = 21
                 o.timing = true
             } else if args[i] == "--hotkey" && left >= 1 {
                 i += 1

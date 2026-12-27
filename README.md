@@ -15,6 +15,14 @@ elsewhere closes, and Cmd-Q in the panel quits Vein. After Cmd-Q, start it again
 launchctl kickstart gui/$(id -u)/local.vein
 ```
 
+Enter starts the app through macOS directly (no shell) and brings it to the front. If macOS
+refuses, Vein prints the reason to stderr. The list of apps is read again at a summon only if one
+of the folders it came from changed (an app installed, removed or renamed in `/Applications`,
+`/System/Applications`, `~/Applications` or one folder inside them); this is a check of each
+folder's modification time. It can miss a change that leaves that time unchanged (on a file system
+with coarse timestamps, or a tool that resets times) and Finder being moved; restart Vein
+if that ever happens.
+
 To choose another hotkey, run `./install.sh opt-space` or `./install.sh ctrl-space`. To use
 Cmd-Space, free it in your other launcher first.
 
@@ -74,12 +82,12 @@ Vein makes no network requests.
 |---|---|
 | `rank.blood` | matching and order |
 | `picks.blood` | learning and recent apps |
-| `apps.blood` | finding installed apps |
+| `apps.blood` | finding installed apps, and noticing that a folder changed |
 | `panel.blood` | what the panel shows and what keys do, in both modes |
 | `clips.blood` | clipboard history: adding, searching, the saved format |
 | `clipstore.blood` | sealing and writing `clips.sealed`, and reading it back |
-| `native.blood`, `native/` | clipboard, frontmost app and encryption through macOS |
-| `main.blood` | hotkeys, window, clipboard watching, launching, benchmarks |
+| `native.blood`, `native/` | clipboard, frontmost app, launching and encryption through macOS |
+| `main.blood` | hotkeys, window, clipboard watching, benchmarks |
 
 `blood test` runs the tests. `vein --shot-clips FILE QUERY` draws clipboard mode from made-up
 entries into a PNG. `build/Vein.app/Contents/MacOS/vein --bench-live` times the real panel.

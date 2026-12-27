@@ -1,8 +1,22 @@
-/// Finding installed apps.
+/// Finding installed apps, and noticing that the list may be out of date.
 namespace vein
 
-/// Adds the apps in `dir`. A folder that is missing or unreadable has none to offer.
-priv fn add_dir(mut out: Vec<App>, dir: str, depth: u64) needs { std.sys.Fs } {
+/// A folder the scan reads and how far below it apps are looked for.
+priv struct Root { path: str, depth: u64 }
+
+/// A folder the last scan listed and its modification time then (-1 if it could not be read). Adding,
+/// removing or renaming an entry of a folder changes that folder's time, so comparing these finds
+/// out cheaply whether listing the folders again could give a different result.
+pub struct Seen { dir: str, mtime: i64 }
+
+priv fn mtime_of(dir: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(dir)?.modified.ns } catch { std.sys.IoError { .. } => -1 }
+}
+
+/// Adds the apps in `dir`. A folder that is missing or unreadable has none to offer. The folder's
+/// time is taken before it is listed, so a change made meanwhile shows up as stale next time.
+priv fn add_dir(mut out: Vec<App>, mut seen: Vec<Seen>, dir: str, depth: u64) needs { std.sys.Fs } {
+    seen.push(Seen { dir: dir.clone(), mtime: mtime_of(dir) })
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
     for e in entries {
         if e.name.starts_with(".") || e.name.contains("\t") || e.name.contains("\n") { continue }
@@ -11,19 +25,52 @@ priv fn add_dir(mut out: Vec<App>, dir: str, depth: u64) needs { std.sys.Fs } {
             let name = e.name[0..e.name.len() - 4].clone()
             out.push(App.new(name, path))
         } else if depth > 0 && e.kind is .Dir {
-            add_dir(mut out, path, depth - 1)
+            add_dir(mut out, mut seen, path, depth - 1)
         }
     }
 }
 
-/// Every app in the usual folders, and one folder deeper for ones like Utilities.
-pub fn installed(home: str) -> Vec<App> needs { std.sys.Fs } {
+priv fn roots(home: str) -> Vec<Root> {
+    let out = [
+        Root { path: "/Applications", depth: 1 },
+        Root { path: "/System/Applications", depth: 1 },
+        Root { path: "/System/Library/CoreServices/Applications", depth: 0 }
+    ]
+    if !home.is_empty() { out.push(Root { path: "${home}/Applications", depth: 1 }) }
+    out
+}
+
+/// Every app under `roots`, with the folders it listed recorded in `seen` (replacing what was there).
+priv fn scan(roots: Vec<Root>, mut seen: Vec<Seen>) -> Vec<App> needs { std.sys.Fs } {
     let out: Vec<App> = []
-    add_dir(mut out, "/Applications", 1)
-    add_dir(mut out, "/System/Applications", 1)
-    add_dir(mut out, "/System/Library/CoreServices/Applications", 0)
-    if !home.is_empty() { add_dir(mut out, "${home}/Applications", 1) }
+    seen.clear()
+    for r in roots { add_dir(mut out, mut seen, r.path, r.depth) }
     let finder = "/System/Library/CoreServices/Finder.app"
     if std.sys.Fs.exists(finder) catch { std.sys.IoError { .. } => false } { out.push(App.new("Finder", finder)) }
     out
+}
+
+/// Every app in the usual folders, and one folder deeper for ones like Utilities. `seen` gets the
+/// folders that were listed, for `changed`.
+pub fn installed_seen(home: str, mut seen: Vec<Seen>) -> Vec<App> needs { std.sys.Fs } {
+    scan(roots(home), mut seen)
+}
+
+pub fn installed(home: str) -> Vec<App> needs { std.sys.Fs } {
+    let seen: Vec<Seen> = []
+    installed_seen(home, mut seen)
+}
+
+/// True if any folder listed by the scan that produced `seen` has been modified, created, removed or
+/// replaced since, so that scanning again may find something different. One `stat` per folder.
+///
+/// It can miss: a change that leaves the folder's time as it was (a file system with coarse
+/// timestamps and two changes inside one tick, or a tool that restores times);
+/// Finder.app being moved (it is looked up by its fixed path, not by a folder time); and edits inside
+/// an app bundle (which don't change the list anyway).
+pub fn changed(seen: Vec<Seen>) -> bool needs { std.sys.Fs } {
+    for s in seen {
+        if mtime_of(s.dir) != s.mtime { return true }
+    }
+    false
 }

@@ -1,0 +1,102 @@
+// Folder-change detection on temporary folders only: never the real application folders.
+namespace vein
+
+priv fn make_app(dir: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${dir}/${name}.app/Contents")?
+}
+
+/// The sorted names, without Finder, which is always added when it exists.
+priv fn names_of(apps: Vec<App>) -> str {
+    let out: Vec<str> = []
+    for a in apps { if a.name != "Finder" { out.push(a.name.clone()) } }
+    out.sort()
+    std.text.join(out, ",")
+}
+
+priv fn seen_in(dir: str) -> Vec<Root> { [Root { path: dir.clone(), depth: 1 }] }
+
+test "a scan lists apps one folder deep, and nothing is changed until something is" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        make_app(top, "Alpha")?
+        make_app("${top}/Utilities", "Beta")?
+        make_app("${top}/Utilities/Deep", "Gamma")?
+        let seen: Vec<Seen> = []
+        let apps = scan(seen_in(top), mut seen)
+        assert names_of(apps) == "Alpha,Beta"
+        assert seen.len() == 2
+        assert !changed(seen)
+        assert !changed(seen)
+    }
+}
+
+test "installing, removing and renaming an app are noticed, at the top and one folder down" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        make_app(top, "Alpha")?
+        make_app("${top}/Utilities", "Beta")?
+        let seen: Vec<Seen> = []
+        let _ = scan(seen_in(top), mut seen)
+        // Installed at the top.
+        make_app(top, "Delta")?
+        assert changed(seen)
+        assert names_of(scan(seen_in(top), mut seen)) == "Alpha,Beta,Delta"
+        assert !changed(seen)
+        // Installed one folder down.
+        make_app("${top}/Utilities", "Epsilon")?
+        assert changed(seen)
+        assert names_of(scan(seen_in(top), mut seen)) == "Alpha,Beta,Delta,Epsilon"
+        assert !changed(seen)
+        // Renamed.
+        std.sys.Fs.rename("${top}/Alpha.app", "${top}/Zeta.app")?
+        assert changed(seen)
+        assert names_of(scan(seen_in(top), mut seen)) == "Beta,Delta,Epsilon,Zeta"
+        assert !changed(seen)
+        // Removed, one folder down and at the top.
+        std.sys.Fs.remove_tree("${top}/Utilities/Beta.app")?
+        assert changed(seen)
+        assert names_of(scan(seen_in(top), mut seen)) == "Delta,Epsilon,Zeta"
+        assert !changed(seen)
+        std.sys.Fs.remove_tree("${top}/Delta.app")?
+        assert changed(seen)
+        assert names_of(scan(seen_in(top), mut seen)) == "Epsilon,Zeta"
+        // A new folder with an app in it.
+        make_app("${top}/Games", "Eta")?
+        assert changed(seen)
+        assert names_of(scan(seen_in(top), mut seen)) == "Epsilon,Eta,Zeta"
+        assert !changed(seen)
+    }
+}
+
+test "a folder that appears or disappears is noticed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        let later = "${top}/Later"
+        let seen: Vec<Seen> = []
+        let both: Vec<Root> = [Root { path: "${top}/Apps".clone(), depth: 1 }, Root { path: later.clone(), depth: 0 }]
+        assert names_of(scan(both, mut seen)) == ""
+        assert seen.len() == 2 && !changed(seen)
+        make_app(later, "Theta")?
+        assert changed(seen)
+        assert names_of(scan(both, mut seen)) == "Theta"
+        assert !changed(seen)
+        std.sys.Fs.remove_tree(later)?
+        assert changed(seen)
+        assert names_of(scan(both, mut seen)) == ""
+        assert !changed(seen)
+    }
+}
+
+test "the real folder list has one entry per folder listed" {
+    provide { std.sys.Host } {
+        let rs = roots("/Users/someone")
+        assert rs.len() == 4 && rs[3].path == "/Users/someone/Applications"
+        assert roots("").len() == 3
+    }
+}

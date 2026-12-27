@@ -149,6 +149,7 @@ int32_t blood_vein_open_app(const uint8_t *path, uint64_t path_len) {
         if (p == nil) return VEIN_ERR;
         NSURL *url = [NSURL fileURLWithPath:p isDirectory:YES];
         NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+        cfg.activates = YES; /* the app ends up in front, as `open` did */
         [[NSWorkspace sharedWorkspace]
             openApplicationAtURL:url
                    configuration:cfg
