@@ -1,0 +1,215 @@
+/// Clipboard history. Pure: the caller supplies the text, the time and the saved bytes.
+namespace vein
+
+const MAX_CLIPS: u64 = 200
+const MAX_CLIP_BYTES: u64 = 2000000
+const CLIPS_VERSION: u8 = 1
+/// The smallest saved clip: time (8) + app length (4) + text length (4).
+const MIN_RECORD: u64 = 16
+
+pub struct Clip {
+    pub text: str
+    pub app: str
+    /// Unix seconds.
+    pub at: i64
+}
+
+pub struct Clips {
+    /// Newest first.
+    pub items: Vec<Clip> = []
+    /// `items[i].text` lowercased, kept in step by the methods here, so a search doesn't lowercase
+    /// 2 MB per keystroke. Not saved: `from_bytes` rebuilds it. If `items` is edited directly the
+    /// two lengths differ and `find_clips` falls back to lowercasing as it goes.
+    pub lower: Vec<str> = []
+}
+
+priv fn blank(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if !std.text.is_whitespace(d.c) { return false }
+        at += d.len
+    }
+    true
+}
+
+priv fn total_bytes(c: Clips) -> u64 {
+    let n: u64 = 0
+    for k in c.items { n += k.text.len() }
+    n
+}
+
+/// Adds a copy at the top. Text that is empty or only whitespace is ignored, as is text over the
+/// byte cap on its own. The same text again moves up with the new app and time. Returns whether
+/// anything changed. The text is kept exactly as copied.
+pub fn Clips.add(mut c: Clips, text: str, app: str, at: i64) -> bool {
+    if blank(text) || text.len() > MAX_CLIP_BYTES { return false }
+    for i in 0..c.items.len() {
+        if c.items[i].text != text { continue }
+        if i == 0 && c.items[0].app == app && c.items[0].at == at { return false }
+        let _ = c.items.try_remove(i)
+        if c.lower.len() > i { let _ = c.lower.try_remove(i) }
+        break
+    }
+    let clip = Clip { text: text.clone(), app: app.clone(), at: at }
+    c.items.insert(0, clip.clone()) catch { std.NotFound => c.items.push(clip.clone()) }
+    c.lower.insert(0, std.text.lower(text)) catch { std.NotFound => c.lower.push(std.text.lower(text)) }
+    let used = total_bytes(c)
+    while c.items.len() > MAX_CLIPS || used > MAX_CLIP_BYTES {
+        let last = c.items.len() - 1
+        used -= c.items[last].text.len()
+        c.items.truncate(last)
+        c.lower.truncate(last)
+    }
+    true
+}
+
+/// Removes the clip at `index`; false if there is none.
+pub fn Clips.remove(mut c: Clips, index: u64) -> bool {
+    if index >= c.items.len() { return false }
+    let _ = c.items.try_remove(index)
+    if c.lower.len() > index { let _ = c.lower.try_remove(index) }
+    true
+}
+
+pub fn Clips.clear(mut c: Clips) {
+    c.items.clear()
+    c.lower.clear()
+}
+
+/// Indexes of the clips that match `query`, newest first, at most `limit`. Every word of the
+/// query must occur in the text or the app name, ignoring case. An empty query matches all.
+pub fn find_clips(clips: Clips, query: str, limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let words: Vec<str> = []
+    for w in std.text.split_whitespace(query) { words.push(std.text.lower(w)) }
+    let cached = clips.lower.len() == clips.items.len()
+    for i in 0..clips.items.len() {
+        if out.len() >= limit { break }
+        if words.is_empty() {
+            out.push(i)
+            continue
+        }
+        let app = std.text.lower(clips.items[i].app)
+        let slow = if cached { "" } else { std.text.lower(clips.items[i].text) }
+        let all = for w in words {
+            let in_text = if cached { clips.lower[i].contains(w) } else { slow.contains(w) }
+            if !in_text && !app.contains(w) { break false }
+        } else { true }
+        if all { out.push(i) }
+    }
+    out
+}
+
+/// Whitespace and control characters, which a one-line preview shows as a single space.
+priv fn gap(c: std.text.Char) -> bool {
+    std.text.is_whitespace(c) || c < 32 || (c >= 127 && c < 160)
+}
+
+/// A one-line preview of at most `max_chars` characters, ending in "…" if it was cut. Leading
+/// space is skipped and runs of space become one. Reads only as far as it needs.
+pub fn clip_line(text: str, max_chars: u64) -> str {
+    let out = ""
+    if max_chars == 0 { return out }
+    let at: u64 = 0
+    let shown: u64 = 0
+    let keep: u64 = 0
+    let space = false
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        if gap(d.c) {
+            space = true
+            continue
+        }
+        if space && shown > 0 {
+            if shown == max_chars {
+                out = out[0..keep].clone()
+                out.push("…")
+                return out
+            }
+            out.push(" ")
+            shown += 1
+            if shown == max_chars - 1 { keep = out.len() }
+        }
+        space = false
+        if shown == max_chars {
+            out = out[0..keep].clone()
+            out.push("…")
+            return out
+        }
+        std.text.push_char(mut out, d.c)
+        shown += 1
+        if shown == max_chars - 1 { keep = out.len() }
+    }
+    out
+}
+
+/// How long ago, coarsely: "now", "5m", "3h" or "2d". Times in the future are "now".
+pub fn clip_age(now: i64, at: i64) -> str {
+    if at >= now { return "now" }
+    let secs = now - at
+    if secs < 60 { return "now" }
+    if secs < 3600 { return "${secs / 60}m" }
+    if secs < 86400 { return "${secs / 3600}h" }
+    "${secs / 86400}d"
+}
+
+/// Version byte, clip count (u32), then per clip: time (i64), app length (u32), app, text length
+/// (u32), text. All little-endian.
+pub fn Clips.to_bytes(c: Clips) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(CLIPS_VERSION)
+    b.push_u32_le(c.items.len().to_u32())
+    for k in c.items {
+        b.push_u64_le(k.at.to_u64())
+        b.push_u32_le(k.app.len().to_u32())
+        b.push_str(k.app)
+        b.push_u32_le(k.text.len().to_u32())
+        b.push_str(k.text)
+    }
+    std.bytes.Bytes.into_vec(b)
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
+}
+
+priv fn u64_at(b: [u8], at: u64) -> u64 {
+    u32_at(b, at) | (u32_at(b, at + 4) << 32)
+}
+
+/// Reads a length and then that many bytes of UTF-8 from `at`; checks the length against what is
+/// left before using it. Returns the text and the next position.
+priv fn text_at(b: [u8], at: u64) -> Option<(str, u64)> {
+    if b.len() - at < 4 { return .None }
+    let n = u32_at(b, at)
+    let from = at + 4
+    if n > b.len() - from { return .None }
+    let .Ok(s) = try std.text.from_utf8_slice(b[from..from + n]) else { return .None }
+    .Some((s, from + n))
+}
+
+/// Reads what `to_bytes` wrote. `.None` for anything else: wrong version, cut short, lengths
+/// past the end, bad UTF-8, too many or too large clips, or bytes left over.
+pub fn Clips.from_bytes(b: [u8]) -> Option<Clips> {
+    if b.len() < 5 || b[0] != CLIPS_VERSION { return .None }
+    let n = u32_at(b, 1)
+    if n > MAX_CLIPS || n > (b.len() - 5) / MIN_RECORD { return .None }
+    let c = Clips {}
+    let at: u64 = 5
+    let used: u64 = 0
+    for _ in 0..n {
+        if b.len() - at < 8 { return .None }
+        let time = u64_at(b, at).to_i64()
+        let .Some(app) = text_at(b, at + 8) else { return .None }
+        let .Some(text) = text_at(b, app.1) else { return .None }
+        used += text.0.len()
+        if used > MAX_CLIP_BYTES { return .None }
+        at = text.1
+        c.items.push(Clip { text: text.0.clone(), app: app.0.clone(), at: time })
+        c.lower.push(std.text.lower(text.0))
+    }
+    if at != b.len() { return .None }
+    .Some(c)
+}

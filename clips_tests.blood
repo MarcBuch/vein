@@ -1,0 +1,300 @@
+namespace vein
+
+priv fn texts(c: Clips) -> str {
+    let out: Vec<str> = []
+    for k in c.items { out.push(k.text.clone()) }
+    std.text.join(out, "|")
+}
+
+priv fn found(c: Clips, query: str) -> str {
+    let out: Vec<str> = []
+    for i in find_clips(c, query, 100) { out.push("${i}") }
+    std.text.join(out, ",")
+}
+
+priv fn sample() -> Clips {
+    let c = Clips {}
+    let _ = c.add("plain", "Safari", 100)
+    let _ = c.add("tab\there\nnew\u{0}nul", "Notes", 200)
+    let _ = c.add("  héllo wörld  ", "", -5)
+    c
+}
+
+test "add puts the newest first and keeps text exactly" {
+    let c = Clips {}
+    assert c.add("one", "A", 1)
+    assert c.add("  two\n", "B", 2)
+    assert texts(c) == "  two\n|one"
+    assert c.items[0].app == "B"
+    assert c.items[0].at == 2
+}
+
+test "empty and whitespace-only text is ignored" {
+    let c = Clips {}
+    assert !c.add("", "A", 1)
+    assert !c.add("  \t\n ", "A", 1)
+    assert !c.add("\u{3000}\u{a0}", "A", 1)
+    assert c.items.is_empty()
+}
+
+test "the same text moves to the top with the new app and time" {
+    let c = Clips {}
+    let _ = c.add("a", "X", 1)
+    let _ = c.add("b", "X", 2)
+    let _ = c.add("c", "X", 3)
+    assert c.add("a", "Y", 9)
+    assert texts(c) == "a|c|b"
+    assert c.items[0].app == "Y"
+    assert c.items[0].at == 9
+    assert !c.add("a", "Y", 9)
+    assert c.add("a", "Y", 10)
+    assert c.items.len() == 3
+    assert c.add("A", "Y", 11)
+    assert c.items.len() == 4
+}
+
+test "at most 200 clips, dropping the oldest" {
+    let c = Clips {}
+    for i in 0..250 { let _ = c.add("clip ${i}", "A", i.to_i64()) }
+    assert c.items.len() == 200
+    assert c.items[0].text == "clip 249"
+    assert c.items[199].text == "clip 50"
+}
+
+test "at most 2,000,000 text bytes, dropping the oldest" {
+    let c = Clips {}
+    let big = "x".repeat(900000)
+    assert c.add("a${big}", "A", 1)
+    assert c.add("b${big}", "A", 2)
+    assert c.items.len() == 2
+    assert c.add("c${big}", "A", 3)
+    assert c.items.len() == 2
+    assert c.items[1].text.starts_with("b")
+    assert c.add("d", "A", 4)
+    assert c.items.len() == 3
+    assert c.add("e${"y".repeat(1999999)}", "A", 5)
+    assert c.items.len() == 1
+    assert c.items[0].text.len() == 2000000
+}
+
+test "one text over the cap is refused and changes nothing" {
+    let c = Clips {}
+    let _ = c.add("keep", "A", 1)
+    assert !c.add("x".repeat(2000001), "A", 2)
+    assert texts(c) == "keep"
+}
+
+test "remove and clear" {
+    let c = sample()
+    assert !c.remove(3)
+    assert c.remove(1)
+    assert c.items.len() == 2
+    assert c.items[1].text == "plain"
+    c.clear()
+    assert c.items.is_empty()
+    assert !c.remove(0)
+}
+
+test "an empty query lists everything newest first, up to the limit" {
+    let c = Clips {}
+    for i in 0..5 { let _ = c.add("t${i}", "A", i.to_i64()) }
+    assert found(c, "") == "0,1,2,3,4"
+    assert found(c, "  \t ") == "0,1,2,3,4"
+    assert find_clips(c, "", 2).len() == 2
+    assert find_clips(c, "", 0).is_empty()
+    assert found(Clips {}, "x") == ""
+}
+
+test "every word must occur in the text or the app, in any case" {
+    let c = Clips {}
+    let _ = c.add("Meeting notes for Monday", "Notes", 1)
+    let _ = c.add("password hunter2", "1Password", 2)
+    let _ = c.add("monday lunch", "Safari", 3)
+    assert found(c, "MONDAY") == "0,2"
+    assert found(c, "monday notes") == "2"
+    assert found(c, "safari lunch") == "0"
+    assert found(c, "  notes   monday ") == "2"
+    assert found(c, "1password") == "1"
+    assert found(c, "monday zebra") == ""
+    assert find_clips(c, "monday", 1).len() == 1
+}
+
+test "search is case-insensitive for Unicode and stays newest first" {
+    let c = Clips {}
+    let _ = c.add("ÜBER cool", "A", 1)
+    let _ = c.add("straße über", "A", 2)
+    let _ = c.add("ΣΊΣΥΦΟΣ", "A", 3)
+    assert found(c, "über") == "1,2"
+    assert found(c, "ÜBER") == "1,2"
+    assert found(c, "σίσυφοσ") == "0"
+    assert found(c, "ΣΊΣΥΦΟΣ") == "0"
+}
+
+test "clip_line collapses space and skips leading space" {
+    assert clip_line("  hello \n\t world\r\n", 80) == "hello world"
+    assert clip_line("a\u{0}b\u{7}c", 80) == "a b c"
+    assert clip_line("a\u{3000}\u{a0}b", 80) == "a b"
+    assert clip_line("", 10) == ""
+    assert clip_line(" \n ", 10) == ""
+    assert clip_line("abc", 0) == ""
+}
+
+test "clip_line cuts at a character with an ellipsis, within max_chars" {
+    assert clip_line("abcdef", 6) == "abcdef"
+    assert clip_line("abcdefg", 6) == "abcde…"
+    assert clip_line("abcdef   ", 6) == "abcdef"
+    assert clip_line("abcdef  g", 6) == "abcde…"
+    assert clip_line("ab cd ef", 5) == "ab c…"
+    assert clip_line("ab cdef", 3) == "ab…"
+    assert clip_line("ab  cdef", 3) == "ab…"
+    assert clip_line("abc", 1) == "…"
+    assert clip_line("a", 1) == "a"
+    assert clip_line("héllo wörld", 6) == "héllo…"
+    assert clip_line("日本語のテキスト", 4) == "日本語…"
+    assert clip_line("😀😀😀😀", 3) == "😀😀…"
+}
+
+test "clip_line on a large text stays cheap" {
+    let big = "   ${"word ".repeat(30000)}"
+    assert clip_line(big, 10) == "word word…"
+    assert clip_line(" ".repeat(100000), 10) == ""
+}
+
+test "ages read as now, minutes, hours and days" {
+    assert clip_age(1000, 1000) == "now"
+    assert clip_age(1000, 2000) == "now"
+    assert clip_age(1000, 941) == "now"
+    assert clip_age(1000, 940) == "1m"
+    assert clip_age(1000, 700) == "5m"
+    assert clip_age(10000, 10000 - 3599) == "59m"
+    assert clip_age(10000, 10000 - 3600) == "1h"
+    assert clip_age(100000, 100000 - 3 * 3600) == "3h"
+    assert clip_age(1000000, 1000000 - 86400) == "1d"
+    assert clip_age(1000000, 1000000 - 2 * 86400 - 5) == "2d"
+}
+
+test "to_bytes and from_bytes round-trip any text" {
+    let c = sample()
+    let _ = c.add("", "A", 1)
+    let _ = c.add("emoji 😀 日本語", "app é", std.i64.MAX)
+    let _ = c.add("old", "A", std.i64.MIN)
+    let back = Clips.from_bytes(c.to_bytes())
+    let .Some(d) = back else { assert false; return }
+    assert d.items.len() == c.items.len()
+    for i in 0..c.items.len() {
+        assert d.items[i].text == c.items[i].text
+        assert d.items[i].app == c.items[i].app
+        assert d.items[i].at == c.items[i].at
+    }
+    assert d.items[3].text == "tab\there\nnew\u{0}nul"
+    assert d.to_bytes() == c.to_bytes()
+}
+
+test "an empty history round-trips" {
+    let b = (Clips {}).to_bytes()
+    assert b.len() == 5
+    let .Some(d) = Clips.from_bytes(b) else { assert false; return }
+    assert d.items.is_empty()
+}
+
+test "from_bytes refuses every truncation" {
+    let b = sample().to_bytes()
+    for n in 0..b.len() {
+        assert Clips.from_bytes(b.slice(0, n)).is_none()
+    }
+    assert Clips.from_bytes(b).is_some()
+}
+
+test "from_bytes refuses bad versions, trailing bytes and bad lengths" {
+    let b = sample().to_bytes()
+    let v = b.clone()
+    v[0] = 2
+    assert Clips.from_bytes(v).is_none()
+    v[0] = 0
+    assert Clips.from_bytes(v).is_none()
+    let t = b.clone()
+    t.push(0)
+    assert Clips.from_bytes(t).is_none()
+    let count = b.clone()
+    count[1] = 4
+    assert Clips.from_bytes(count).is_none()
+    let huge = b.clone()
+    huge[4] = 255
+    huge[3] = 255
+    huge[2] = 255
+    huge[1] = 255
+    assert Clips.from_bytes(huge).is_none()
+    // first app length: bytes 13..17
+    let app = b.clone()
+    app[13] = 255
+    app[14] = 255
+    app[15] = 255
+    app[16] = 255
+    assert Clips.from_bytes(app).is_none()
+    let one: Vec<u8> = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0]
+    assert Clips.from_bytes(one).is_none()
+    assert Clips.from_bytes([]).is_none()
+}
+
+test "from_bytes refuses invalid UTF-8 in text and app" {
+    let c = Clips {}
+    let _ = c.add("abc", "xy", 7)
+    let b = c.to_bytes()
+    assert Clips.from_bytes(b).is_some()
+    // layout: 5 header, 8 time, 4 + 2 app, 4 + 3 text
+    let bad_text = b.clone()
+    bad_text[23] = 255
+    assert Clips.from_bytes(bad_text).is_none()
+    let bad_app = b.clone()
+    bad_app[17] = 192
+    assert Clips.from_bytes(bad_app).is_none()
+}
+
+test "from_bytes refuses more than 200 clips or 2,000,000 bytes" {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(1)
+    b.push_u32_le(201)
+    for _ in 0..201 {
+        b.push_u64_le(0)
+        b.push_u32_le(0)
+        b.push_u32_le(1)
+        b.push_str("x")
+    }
+    assert Clips.from_bytes(std.bytes.Bytes.into_vec(b)).is_none()
+    let c = Clips {}
+    let _ = c.add("x".repeat(1500000), "A", 1)
+    assert Clips.from_bytes(c.to_bytes()).is_some()
+}
+
+test "the lowercase cache follows add, dedupe, remove, clear, limits and loading" {
+    let c = Clips {}
+    for i in 0..205 { let _ = c.add("Clip ${i}", "A", i.to_i64()) }
+    let _ = c.add("Clip 100", "B", 1000)
+    assert c.lower.len() == c.items.len()
+    assert c.lower[0] == "clip 100"
+    assert c.remove(5)
+    assert c.lower.len() == c.items.len()
+    for i in 0..c.items.len() { assert c.lower[i] == std.text.lower(c.items[i].text) }
+    let .Some(d) = Clips.from_bytes(c.to_bytes()) else { assert false; return }
+    assert d.lower == c.lower
+    c.clear()
+    assert c.lower.is_empty()
+}
+
+test "search still works if items were edited without the cache" {
+    let c = Clips {}
+    c.items.push(Clip { text: "Hello", app: "A", at: 1 })
+    c.items.push(Clip { text: "World", app: "B", at: 0 })
+    assert found(c, "world") == "1"
+    let _ = c.add("Again", "C", 2)
+    assert found(c, "o") == "1,2"
+}
+
+test "any saved time loads without a crash, including times before 1970" {
+    let c = Clips {}
+    assert c.add("x", "app", -5)
+    let b = c.to_bytes()
+    assert (Clips.from_bytes(b) ?? Clips {}).items[0].at == -5
+    b[12] = 127
+    assert Clips.from_bytes(b) is .Some(_)
+}
