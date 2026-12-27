@@ -1,0 +1,29 @@
+/// Finding installed apps.
+namespace vein
+
+/// Adds the apps in `dir`. A folder that is missing or unreadable has none to offer.
+priv fn add_dir(mut out: Vec<App>, dir: str, depth: u64) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.name.starts_with(".") || e.name.contains("\t") || e.name.contains("\n") { continue }
+        let path = "${dir}/${e.name}"
+        if e.name.ends_with(".app") {
+            let name = e.name[0..e.name.len() - 4].clone()
+            out.push(App.new(name, path))
+        } else if depth > 0 && e.kind is .Dir {
+            add_dir(mut out, path, depth - 1)
+        }
+    }
+}
+
+/// Every app in the usual folders, and one folder deeper for ones like Utilities.
+pub fn installed(home: str) -> Vec<App> needs { std.sys.Fs } {
+    let out: Vec<App> = []
+    add_dir(mut out, "/Applications", 1)
+    add_dir(mut out, "/System/Applications", 1)
+    add_dir(mut out, "/System/Library/CoreServices/Applications", 0)
+    if !home.is_empty() { add_dir(mut out, "${home}/Applications", 1) }
+    let finder = "/System/Library/CoreServices/Finder.app"
+    if std.sys.Fs.exists(finder) catch { std.sys.IoError { .. } => false } { out.push(App.new("Finder", finder)) }
+    out
+}
