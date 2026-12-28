@@ -407,3 +407,73 @@ test "a lone carriage return breaks the line, one before a line feed adds none" 
     assert lines("one\r\ntwo\r\r\nthree\r", 10, 5) == "one|two||three"
     assert lines("\r\r x", 10, 5) == " x"
 }
+
+test "an answer comes first and is selected, and the apps and clips after it" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "1+1")
+    assert s.answer == .Some("2") && s.hits.len() == 1 && s.hits[0] == .Answer && s.sel == 0
+    for i in 0..9u64 { let _ = s.clips.add("1+1 copy ${i}", "Q", 2000) }
+    s.refresh()
+    assert s.hits[0] == .Answer && s.hits.len() == ROWS
+    assert clip_at(s, 1) == "1+1 copy 8" && clip_at(s, 7) == "1+1 copy 2"
+}
+
+test "Enter copies an answer and closes the panel, and changes nothing else" {
+    for query in ["1+1", "=1+1"] {
+        let (w, s) = mixed()
+        let clips = s.clips.items.len()
+        typed(mut w, mut s, query)
+        cmd(mut w, mut s, .Enter)
+        assert s.reveal is .None && s.open
+        tap(mut w, mut s, .Enter)
+        assert s.copy == .Some("2") && s.launch is .None && !s.open && !s.picks_dirty && !s.dirty
+        assert s.clips.items.len() == clips
+    }
+}
+
+test "a click on the answer copies it" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "=1+1")
+    click(mut w, mut s, 200.0, 90.0)
+    assert s.copy == .Some("2") && !s.open && s.launch is .None && !s.dirty
+}
+
+test "a query that is only one number has no answer row" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "1")
+    assert s.answer is .None && s.hits.len() == 1 && s.hits[0] is .App(_)
+}
+
+test "clipboard mode never shows an answer" {
+    let (w, s) = mixed()
+    tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
+    typed(mut w, mut s, "1+1")
+    assert s.answer is .None && s.hits.is_empty()
+}
+
+test "an equals sign alone says what to type, and does not make the drop beat" {
+    let (w, s) = mixed()
+    typed(mut w, mut s, "zzzz")
+    assert s.beating()
+    let (w2, s2) = mixed()
+    typed(mut w2, mut s2, "=")
+    assert s2.hits.is_empty() && !s2.beating()
+    typed(mut w2, mut s2, "zzzz")
+    assert s2.hits.is_empty() && !s2.beating()
+}
+
+test "forgetting a taught pick with an answer first keeps the answer at row 0" {
+    let (w, s) = mixed()
+    teach(mut s, "1+1", "Spotify")
+    typed(mut w, mut s, "1+1")
+    let spotify = index_of(s.apps, "/Applications/Spotify.app") ?? 0
+    assert s.hits[0] == .Answer && s.hits[1] == .App(spotify)
+    tap(mut w, mut s, .Down)
+    assert s.acts() == [.Open, .Reveal, .Forget]
+    cmd(mut w, mut s, .Char { ch: 'k' })
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Down)
+    tap(mut w, mut s, .Enter)
+    assert s.open && !s.menu && s.picks_dirty && s.picks.learned("1+1") is .None
+    assert s.hits[0] == .Answer && s.sel == 1 && s.selected_key().0 == "/Applications/Spotify.app"
+}

@@ -37,9 +37,9 @@ const CLIP_COLS: u64 = 64
 @derive(Eq, Copy)
 pub enum Mode { Apps, Clips }
 
-/// One row: an index into `apps` or into `clips.items`.
+/// One row: an index into `apps` or into `clips.items`, or the answer to a calculation.
 @derive(Eq, Copy)
-pub enum Row { App(u64), Clip(u64) }
+pub enum Row { App(u64), Clip(u64), Answer }
 
 /// What the actions menu offers for a row.
 @derive(Eq, Copy)
@@ -92,6 +92,8 @@ pub struct State {
     pub has_clips: bool = true
     /// The grain under the glass for this appearance, set by the main loop. `none` draws no grain.
     pub grain: ui.ImageId = ui.ImageId.none()
+    /// The result of the query if it is a calculation, set by `refresh`; only in app mode.
+    pub answer: Option<str> = .None
 }
 
 /// The matches for the current query. A blank query in app mode lists recent apps and no clips:
@@ -102,10 +104,13 @@ priv fn State.find(s: State) -> Vec<Row> {
         for i in find_clips(s.clips, s.query, s.clips.items.len(), true) { out.push(.Clip(i)) }
         return out
     }
-    let apps = search(s.apps, s.picks, s.query, ROWS)
+    // The answer, if any, is the first row; apps and clips share the rest.
+    if s.answer is .Some(_) { out.push(.Answer) }
+    let room = ROWS - out.len()
+    let apps = search(s.apps, s.picks, s.query, room)
     let clips: Vec<u64> = []
-    if !s.blank_query() { clips = find_clips(s.clips, s.query, ROWS - std.num.min(apps.len(), APP_ROWS), false) }
-    for i in 0..std.num.min(apps.len(), ROWS - clips.len()) { out.push(.App(apps[i])) }
+    if !s.blank_query() { clips = find_clips(s.clips, s.query, room - std.num.min(apps.len(), APP_ROWS), false) }
+    for i in 0..std.num.min(apps.len(), room - clips.len()) { out.push(.App(apps[i])) }
     for i in clips { out.push(.Clip(i)) }
     out
 }
@@ -113,6 +118,7 @@ priv fn State.find(s: State) -> Vec<Row> {
 priv fn State.blank_query(s: State) -> bool { normal(s.query).is_empty() }
 
 pub fn State.refresh(mut s: State) {
+    s.answer = if s.mode is .Apps { answer(s.query) } else { .None }
     s.hits = s.find()
     s.sel = 0
     s.top = 0
@@ -125,6 +131,7 @@ fn State.selected_key(s: State) -> (str, str) {
     match s.selected() {
         .Some(.App(a)) => (s.apps[a].path.clone(), "")
         .Some(.Clip(c)) => ("", s.clips.items[c].text.clone())
+        .Some(.Answer) => ("", "")
         .None => ("", "")
     }
 }
@@ -174,15 +181,21 @@ pub fn State.selected(s: State) -> Option<Row> { s.hits.get_cloned(s.sel) }
 
 /// True while the drop on the "Nothing matches" screen should move.
 pub fn State.beating(s: State) -> bool {
-    s.open && !s.still && !s.blank_query() && s.hits.is_empty() && !s.no_history()
+    s.open && !s.still && !s.blank_query() && s.hits.is_empty() && !s.no_history() && !s.calc_query()
 }
 
 /// Clipboard mode with nothing to search: it says so instead of "Nothing matches".
 priv fn State.no_history(s: State) -> bool { s.mode is .Clips && s.clips.items.is_empty() }
 
-/// The app learned for exactly the current query, if it is the first row.
+/// A calculation was started with `=` in app mode: with no rows it says what to type instead.
+priv fn State.calc_query(s: State) -> bool { s.mode is .Apps && s.query.trim().starts_with("=") }
+
+/// The first app row: row 0, or row 1 under an answer. Answer always stays at row 0.
+priv fn State.first_app(s: State) -> u64 { if s.answer is .Some(_) { 1 } else { 0 } }
+
+/// The app learned for exactly the current query, if it is the first app row.
 priv fn State.taught(s: State) -> Option<u64> {
-    let .Some(.App(i)) = s.hits.get_cloned(0) else { return .None }
+    let .Some(.App(i)) = s.hits.get_cloned(s.first_app()) else { return .None }
     let .Some(path) = s.picks.learned(normal(s.query)) else { return .None }
     if s.apps[i].path == path { .Some(i) } else { .None }
 }
@@ -192,6 +205,7 @@ pub fn State.acts(s: State) -> Vec<Act> {
     match s.selected() {
         .Some(.App(i)) => if s.taught() == .Some(i) { [.Open, .Reveal, .Forget] } else { [.Open, .Reveal] }
         .Some(.Clip(_)) => [.Copy, .Delete]
+        .Some(.Answer) => [.Copy]
         .None => []
     }
 }
@@ -248,6 +262,7 @@ priv fn choose(mut s: State, row: u64) {
             if s.clips.add(k.text, k.app, s.now) { s.dirty = true }
             s.copy = .Some(k.text.clone())
         }
+        .Answer => { if s.answer is .Some(text) { s.copy = .Some(text.clone()) } }
     }
 }
 
@@ -284,10 +299,12 @@ priv fn forget(mut s: State) {
         if s.hits[i] == row { s.sel = i; return }
         if s.hits[i] is .App(_) { apps += 1 }
     }
-    if apps > 0 { s.hits[apps - 1] = row; s.sel = apps - 1; return }
+    let first = s.first_app()
+    if apps > 0 { s.hits[first + apps - 1] = row; s.sel = first + apps - 1; return }
     // Its name no longer matches: clips and nothing else are listed.
     if s.hits.len() == ROWS { s.hits.truncate(ROWS - 1) }
-    s.hits.insert(0, row) catch { std.NotFound => s.hits.push(row) }
+    s.hits.insert(first, row) catch { std.NotFound => s.hits.push(row) }
+    s.sel = first
 }
 
 /// Runs the menu's action at `ix`.
@@ -500,6 +517,7 @@ priv fn draw_list(s: State, c: Look, mut v: ui.View<Msg>) {
                 match s.hits[i] {
                     .App(a) => draw_app(s, a, taught == .Some(a), k, c.stamp, mut v)
                     .Clip(n) => draw_clip(s, n, i == s.sel, k, c, mut v)
+                    .Answer => draw_answer(s.answer.clone() ?? "", k, c, mut v)
                 }
             }
         }
@@ -555,17 +573,31 @@ priv fn draw_stamp(w: f32, ink: ui.Color, mut v: ui.View<Msg>) {
     }
 }
 
+/// A row's icon when it has no app's: a symbol on a tile, as large as an app icon looks. Those
+/// have a margin inside their 28 points.
+priv fn draw_tile(symbol: str, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    v.row("icon", ui.Box { w: .Fixed(LINE_H), h: .Fixed(LINE_H), align: .Center, justify: .Center }) { mut v =>
+        v.row("tile", ui.Box { w: .Fixed(23.0), h: .Fixed(23.0), align: .Center, justify: .Center, style: k.tile }) { mut v =>
+            v.icon("mark", symbol, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 12.0, tint: .Color { color: c.muted } })
+        }
+    }
+}
+
+/// The answer row: the result in the names' style, and what kind of row it is.
+priv fn draw_answer(text: str, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    draw_tile("equal", k, c, mut v)
+    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
+        v.text_box("name", text, .Fill, .Fixed(LINE_H), k.name)
+    }
+    draw_kind("Answer", k.app_kind, mut v)
+}
+
 priv fn draw_clip(s: State, ix: u64, selected: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
     let clip: view Clip = s.clips.items[ix]
     if app_named(s.apps, clip.app) is .Some(a) {
         v.icon("icon", s.apps[a].path, ui.Size { w: LINE_H, h: LINE_H }, ui.IconSpec { kind: .File, tint: .Native {} })
     } else {
-        // As large as an app icon looks: those have a margin inside their 28 points.
-        v.row("icon", ui.Box { w: .Fixed(LINE_H), h: .Fixed(LINE_H), align: .Center, justify: .Center }) { mut v =>
-            v.row("tile", ui.Box { w: .Fixed(23.0), h: .Fixed(23.0), align: .Center, justify: .Center, style: k.tile }) { mut v =>
-                v.icon("mark", "doc.on.clipboard", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 12.0, tint: .Color { color: c.muted } })
-            }
-        }
+        draw_tile("doc.on.clipboard", k, c, mut v)
     }
     v.col("text", ui.Box { w: .Fixed(TEXT_W), pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
         if selected {
@@ -597,6 +629,8 @@ priv fn draw_none(s: State, c: Look, mut v: ui.View<Msg>) {
     v.col("none", ui.Box { h: .Fixed(LIST_H - PAD), gap: 18.0, align: .Center, justify: .Center }) { mut v =>
         if s.no_history() {
             v.text("none", "Nothing copied yet", quiet)
+        } else if s.calc_query() {
+            v.text("none", "Type a calculation, like =12*4", quiet)
         } else if !s.blank_query() {
             draw_ascii_drop(mut v, "drop", s.tick, s.dark, s.mono_bold)
             v.text("none", "Nothing matches", quiet)
@@ -680,6 +714,7 @@ priv fn State.menu_title(s: State) -> str {
     match s.selected() {
         .Some(.App(i)) => s.apps[i].name.clone()
         .Some(.Clip(i)) => if s.clips.items[i].app.is_empty() { "Clip" } else { "Clip from ${s.clips.items[i].app}" }
+        .Some(.Answer) => "Answer"
         .None => ""
     }
 }

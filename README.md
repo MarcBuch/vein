@@ -24,6 +24,12 @@ clicking elsewhere closes, and Cmd-Q in the panel quits Vein. After Cmd-Q, start
 launchctl kickstart gui/$(id -u)/local.vein
 ```
 
+Type a sum and its answer comes first, selected: `1+1`, or `=1+1` with a leading equals sign. The
+operators are `+`, `-`, `*` and `/`, `^` for powers (`2^10`), and brackets; `×`, `÷` and `−` work
+too. Write the decimal sign as a dot (`1.5`). Commas are refused, so `1,280` gives no answer, and
+without the `=` a text needs an operator, so `2048` is only a search. Enter or a click puts the
+answer on the clipboard and closes the panel. Answers are never added to the clipboard history.
+
 Cmd-K, or a click on Actions, opens a menu for the selected row. Arrow keys and Enter work in it,
 and Escape closes only the menu. Two of its actions also have keys that work without it:
 
@@ -32,7 +38,7 @@ and Escape closes only the menu. Two of its actions also have keys that work wit
 | Open | an app | Enter |
 | Show in Finder | an app | Cmd-Enter |
 | Forget the pick for what you typed | the app you taught Vein for it | |
-| Put on the clipboard | a clip | Enter |
+| Put on the clipboard | a clip or an answer | Enter |
 | Delete | a clip | Cmd-Backspace |
 
 The panel follows the light or dark appearance of the Mac each time it opens. The drop on the
@@ -117,6 +123,7 @@ start other programs through Blood. The compiler enforces most of this through `
 | File | Holds |
 |---|---|
 | `panel/rank.blood` | matching and order |
+| `panel/math.blood` | calculations typed into the search, and how their answers are written |
 | `panel/picks.blood` | learning and recent apps |
 | `panel/clips.blood` | clipboard history: adding, searching, the saved format |
 | `panel/panel.blood` | what the panel shows and what keys do, in both modes |

@@ -267,6 +267,12 @@ priv fn run(home: str, o: Opts) -> u8
                 if can_save_clips { save_history(home, s) }
             }
         }
+        // An answer can be copied without the history. Nothing is recorded then, so this does not
+        // go through `put_back`.
+        if !clips_on && s.copy is .Some(text) {
+            if clip_write(text) < 0 { std.sys.Stdio.eprintln("vein: could not put the text on the clipboard") }
+            s.copy = .None
+        }
         if s.open && !shown {
             // Rescanning here means a just-installed app is there, and rows can't move once shown.
             // Only when a folder changed: checking that is one `stat` per folder.
