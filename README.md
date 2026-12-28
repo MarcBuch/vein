@@ -75,7 +75,8 @@ lines. Something copied while the panel is open is listed once you type or open 
 never move under the pointer.
 
 In the panel, a mode's hotkey closes the panel if that mode is open, and the other mode's hotkey
-switches to it. Every opening starts with an empty search.
+switches to it. Backspace in an empty clipboard search also goes back to the app search;
+holding it to clear the text stops there. Every opening starts with an empty search.
 
 Choose the hotkey with `--clip-hotkey opt-v|cmd-shift-v|ctrl-v|off` (the default is `opt-v`). If
 another app already has it, Vein says so and carries on as a launcher with no clipboard history.
