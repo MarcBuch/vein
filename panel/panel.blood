@@ -12,9 +12,12 @@ pub const HOTKEY_ID: u32 = 1
 pub const CLIP_HOTKEY_ID: u32 = 2
 /// How many of the rows apps take when clips fill the rest.
 const APP_ROWS: u64 = 6
-/// The row that opens clipboard mode, offered once this many letters of its name are typed.
+/// The row that opens clipboard mode. It ranks and is learned like an app; `HISTORY_PATH` stands
+/// for it in `picks`.
 const HISTORY: str = "Clipboard history"
-const HISTORY_MIN: u64 = 4
+const HISTORY_PATH: str = "clipboard-history"
+/// From this many letters of its name on, only an app learned for them goes ahead of it.
+const HISTORY_SURE: u64 = 4
 
 const BAR_H: f32 = 68.0
 const FOOT_H: f32 = 54.0
@@ -58,8 +61,8 @@ pub struct State {
     pub picks: Picks = Picks {}
     pub mode: Mode = .Apps
     pub query: str = ""
-    /// Matches, best first: an answer or the way to the history, apps and then clips in app mode;
-    /// only clips in clipboard mode.
+    /// Matches, best first: an answer, apps (and the way to the history among them) and then
+    /// clips in app mode; only clips in clipboard mode.
     pub hits: Vec<Row> = []
     /// Index into `hits`.
     pub sel: u64 = 0
@@ -101,7 +104,7 @@ pub struct State {
     pub answer: Option<str> = .None
 }
 
-/// The matches for the current query. A blank query in app mode lists recent apps and no clips:
+/// The matches for the current query. A blank query in app mode lists what was opened last and no clips:
 /// what you copied stays hidden until you type or press the clipboard hotkey.
 priv fn State.find(s: State) -> Vec<Row> {
     let out: Vec<Row> = []
@@ -109,34 +112,32 @@ priv fn State.find(s: State) -> Vec<Row> {
         for i in find_clips(s.clips, s.query, s.clips.items.len(), true) { out.push(.Clip(i)) }
         return out
     }
-    // The answer or the way to the history, if any, is the first row; apps and clips share the
-    // rest. Only an app learned for the query goes ahead of the history.
+    // The answer, if any, is the first row; apps and clips share the rest.
     if s.answer is .Some(_) { out.push(.Answer) }
-    let history = s.offers_history()
-    let room = ROWS - out.len() - (if history { 1 } else { 0 })
-    let apps = search(s.apps, s.picks, s.query, room)
+    let room = ROWS - out.len()
+    let named = s.find_named(room)
     let clips: Vec<u64> = []
-    if !s.blank_query() { clips = find_clips(s.clips, s.query, room - std.num.min(apps.len(), APP_ROWS), false) }
-    let learned = !apps.is_empty() && s.learned_for_query(apps[0])
-    if history && !learned { out.push(.History) }
-    for i in 0..std.num.min(apps.len(), room - clips.len()) {
-        out.push(.App(apps[i]))
-        if history && learned && i == 0 { out.push(.History) }
-    }
+    if !s.blank_query() { clips = find_clips(s.clips, s.query, room - std.num.min(named.len(), APP_ROWS), false) }
+    for i in 0..std.num.min(named.len(), room - clips.len()) { out.push(named[i]) }
     for i in clips { out.push(.Clip(i)) }
     out
 }
 
-/// The query is the start of `HISTORY`, and there is a history in this run.
-priv fn State.offers_history(s: State) -> bool {
-    let q = normal(s.query)
-    s.has_clips && q.len() >= HISTORY_MIN && std.text.lower(HISTORY).starts_with(q)
+/// The apps for the query, at most `limit`, with the way to the history where it ranks. It is only
+/// offered if there is a history in this run.
+priv fn State.find_named(s: State, limit: u64) -> Vec<Row> {
+    let apps = search(s.apps, s.picks, s.query, limit)
+    let out: Vec<Row> = []
+    for i in apps { out.push(.App(i)) }
+    if !s.has_clips { return out }
+    if place_in(apps, s.apps, history_app(), s.picks, s.query, HISTORY_SURE) is .Some(at) {
+        out.insert(at, .History) catch { std.NotFound => out.push(.History) }
+        out.truncate(limit)
+    }
+    out
 }
 
-priv fn State.learned_for_query(s: State, app: u64) -> bool {
-    let .Some(path) = s.picks.learned(normal(s.query)) else { return false }
-    s.apps[app].path == path
-}
+priv fn history_app() -> App { App.new(HISTORY, HISTORY_PATH) }
 
 priv fn State.blank_query(s: State) -> bool { normal(s.query).is_empty() }
 
@@ -213,25 +214,29 @@ priv fn State.no_history(s: State) -> bool { s.mode is .Clips && s.clips.items.i
 /// A calculation was started with `=` in app mode: with no rows it says what to type instead.
 priv fn State.calc_query(s: State) -> bool { s.mode is .Apps && s.query.trim().starts_with("=") }
 
-/// The first app row: row 0, or row 1 under an answer or the way to the history.
-priv fn State.first_app(s: State) -> u64 {
-    let .Some(row) = s.hits.get_cloned(0) else { return 0 }
-    if row is .Answer || row is .History { 1 } else { 0 }
-}
+/// The first app row: row 0, or row 1 under an answer. Answer always stays at row 0.
+priv fn State.first_app(s: State) -> u64 { if s.answer is .Some(_) { 1 } else { 0 } }
 
-/// The app learned for exactly the current query, if it is the first app row.
-priv fn State.taught(s: State) -> Option<u64> {
-    let .Some(.App(i)) = s.hits.get_cloned(s.first_app()) else { return .None }
-    if s.learned_for_query(i) { .Some(i) } else { .None }
+/// What was learned for exactly the current query, an app or the way to the history, if it is the
+/// first app row.
+priv fn State.taught(s: State) -> Option<Row> {
+    let .Some(row) = s.hits.get_cloned(s.first_app()) else { return .None }
+    let .Some(path) = s.picks.learned(normal(s.query)) else { return .None }
+    let own = match row {
+        .App(i) => s.apps[i].path.clone()
+        .History => HISTORY_PATH.clone()
+        .Clip(_) | .Answer => return .None
+    }
+    if own == path { .Some(row) } else { .None }
 }
 
 /// What the menu offers for the selected row; empty if nothing is selected.
 pub fn State.acts(s: State) -> Vec<Act> {
     match s.selected() {
-        .Some(.App(i)) => if s.taught() == .Some(i) { [.Open, .Reveal, .Forget] } else { [.Open, .Reveal] }
+        .Some(.App(i)) => if s.taught() == .Some(.App(i)) { [.Open, .Reveal, .Forget] } else { [.Open, .Reveal] }
         .Some(.Clip(_)) => [.Copy, .Delete]
         .Some(.Answer) => [.Copy]
-        .Some(.History) => [.Open]
+        .Some(.History) => if s.taught() == .Some(.History) { [.Open, .Forget] } else { [.Open] }
         .None => []
     }
 }
@@ -274,7 +279,12 @@ pub fn field_id() -> ui.Id { ui.key("root").child("body").child("bar").child("qu
 priv fn choose(mut s: State, row: u64) {
     if row >= s.hits.len() { return }
     s.menu = false
-    if s.hits[row] is .History { enter(mut s, .Clips); return }
+    if s.hits[row] is .History {
+        s.picks.record(normal(s.query), HISTORY_PATH)
+        s.picks_dirty = true
+        enter(mut s, .Clips)
+        return
+    }
     s.open = false
     match s.hits[row] {
         .App(i) => {
@@ -315,7 +325,7 @@ priv fn reveal(mut s: State) {
     s.open = false
 }
 
-/// Unlearns the current query. Its app stays selected where it now ranks, or in the last app row
+/// Unlearns the current query. Its app, or the way to the history, stays selected where it now ranks, or in the last app row
 /// if it ranks below those shown.
 priv fn forget(mut s: State) {
     let .Some(row) = s.selected() else { return }
@@ -325,7 +335,7 @@ priv fn forget(mut s: State) {
     let apps: u64 = 0
     for i in 0..s.hits.len() {
         if s.hits[i] == row { s.sel = i; return }
-        if s.hits[i] is .App(_) { apps += 1 }
+        if s.hits[i] is .App(_) || s.hits[i] is .History { apps += 1 }
     }
     let first = s.first_app()
     if apps > 0 { s.hits[first + apps - 1] = row; s.sel = first + apps - 1; return }
@@ -546,10 +556,10 @@ priv fn draw_list(s: State, c: Look, mut v: ui.View<Msg>) {
             v.row_ix(i, ui.Box { h: .Fixed(s.row_height(i)), gap: ROW_GAP, style: if i == s.sel { k.row_on } else { k.row } }) { mut v =>
                 v.on_click(.Open(i))
                 match s.hits[i] {
-                    .App(a) => draw_app(s, a, taught == .Some(a), k, c.stamp, mut v)
+                    .App(a) => draw_app(s, a, taught == .Some(.App(a)), k, c.stamp, mut v)
                     .Clip(n) => draw_clip(s, n, i == s.sel, k, c, mut v)
                     .Answer => draw_answer(s.answer.clone() ?? "", k, c, mut v)
-                    .History => draw_history(s, k, c, mut v)
+                    .History => draw_history(s, taught == .Some(.History), k, c, mut v)
                 }
             }
         }
@@ -562,20 +572,24 @@ priv fn draw_app(s: State, ix: u64, taught: bool, k: RowInk, stamp: ui.Color, mu
     v.icon("icon", a.path, ui.Size { w: LINE_H, h: LINE_H }, ui.IconSpec { kind: .File, tint: .Native {} })
     v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
         draw_name(a.name, matched(a, s.query), k, stamp, mut v)
-        if taught {
-            v.spacer("gap", .Fixed(ROW_GAP), .Fixed(1.0))
-            // Centred it would start at half a point and blur.
-            v.col("mark", ui.Box { w: .Hug, h: .Fixed(LINE_H), pad: ui.Insets { top: 5.0 } }) { mut v => draw_drop(mut v, "taught", true) }
-        }
+        if taught { draw_taught(mut v) }
     }
     draw_kind("App", k.app_kind, mut v)
 }
 
+/// The small drop behind the name of what was learned for the query.
+priv fn draw_taught(mut v: ui.View<Msg>) {
+    v.spacer("gap", .Fixed(ROW_GAP), .Fixed(1.0))
+    // Centred it would start at half a point and blur.
+    v.col("mark", ui.Box { w: .Hug, h: .Fixed(LINE_H), pad: ui.Insets { top: 5.0 } }) { mut v => draw_drop(mut v, "taught", true) }
+}
+
 /// The row that opens clipboard mode, marked like an app's.
-priv fn draw_history(s: State, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+priv fn draw_history(s: State, taught: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
     draw_tile("doc.on.clipboard", k, c, mut v)
     v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        draw_name(HISTORY, [Span { from: 0, to: normal(s.query).len() }], k, c.stamp, mut v)
+        draw_name(HISTORY, matched(history_app(), s.query), k, c.stamp, mut v)
+        if taught { draw_taught(mut v) }
     }
     draw_kind("Vein", k.app_kind, mut v)
 }

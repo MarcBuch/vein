@@ -60,15 +60,13 @@ test "typing clipboard in app mode offers the history first, and Enter opens it"
     let s = State { apps: some_apps(), clips: history(3), now: 1000 }
     let w = ui.Scene.open<Msg>(128, W, H)
     tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
-    typed(mut w, mut s, "cli")
-    assert !s.hits.contains(.History)
-    typed(mut w, mut s, "p")
+    typed(mut w, mut s, "clip")
     assert s.selected() == .Some(.History) && s.hits.len() == 4
     typed(mut w, mut s, "board")
     assert s.selected() == .Some(.History) && s.acts() == [.Open]
     tap(mut w, mut s, .Enter)
     assert s.open && s.mode is .Clips && s.query.is_empty() && s.hits.len() == 3
-    assert s.copy is .None && s.launch is .None && !s.picks_dirty && !s.dirty
+    assert s.copy is .None && s.launch is .None && s.picks_dirty && !s.dirty
     typed(mut w, mut s, "clip 1")
     assert s.query == "clip 1" && s.hits.len() == 1
     tap(mut w, mut s, .Enter)
@@ -106,6 +104,74 @@ test "an app learned for the query stays ahead of the history row, until it is f
     assert s.acts() == [.Open, .Reveal, .Forget]
     forget(mut s)
     assert s.hits[0] is .History && s.selected() == .Some(.App(0)) && s.hits.len() == ROWS
+}
+
+/// Opens app mode, types `query`, selects the history row and presses Enter.
+priv fn open_history(mut w: ui.Scene<Msg>, mut s: State, query: str) {
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, query)
+    for i in 0..s.hits.len() { if s.hits[i] is .History { s.sel = i } }
+    assert s.selected() == .Some(.History)
+    tap(mut w, mut s, .Enter)
+}
+
+priv fn c_apps() -> Vec<App> { [App.new("Claude", "/claude"), App.new("Clean My Whole Mac", "/clean"), App.new("Oracle", "/oracle")] }
+
+test "the history ranks like an app, and two picks in a row bring it to the top for that text" {
+    let s = State { apps: c_apps(), clips: history(3), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    open_history(mut w, mut s, "cl")
+    assert s.mode is .Clips
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "cl")
+    // Shorter names that start with it first, then longer ones, then names with it inside.
+    assert s.hits[0] == .App(0) && s.hits[1] is .History && s.hits[2] == .App(1) && s.hits[3] == .App(2)
+    tap(mut w, mut s, .Escape)
+    open_history(mut w, mut s, "cl")
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "cl")
+    assert s.selected() == .Some(.History) && s.acts() == [.Open, .Forget]
+    // Only for that text.
+    typed(mut w, mut s, "e")
+    assert s.hits[0] == .App(1) && !s.hits.contains(.History)
+    s.query = "cl"
+    s.refresh()
+    forget(mut s)
+    assert s.hits[0] == .App(0) && s.selected() == .Some(.History) && s.sel == 1 && s.acts() == [.Open]
+}
+
+test "an opened history is among the recent rows of a blank search, and no clip is" {
+    let s = State { apps: c_apps(), clips: history(3), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    s.picks.record("", "/claude")
+    s.picks.record("", "/gone")
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert s.hits == [.App(0)]
+    tap(mut w, mut s, .Escape)
+    open_history(mut w, mut s, "clip")
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    assert s.hits == [.History, .App(0)]
+    s.picks.record("", "/oracle")
+    s.refresh()
+    assert s.hits == [.App(2), .History, .App(0)]
+    s.has_clips = false
+    s.refresh()
+    assert s.hits == [.App(2), .App(0)]
+}
+
+test "a forgotten history that ranks below the rows shown stays selected in the last one" {
+    let apps: Vec<App> = []
+    for i in 0..12u64 { apps.push(App.new("Cat ${i}", "/cat${i}")) }
+    let s = State { apps: move apps, open: true, query: "c" }
+    s.refresh()
+    assert s.hits.len() == ROWS && !s.hits.contains(.History)
+    for _ in 0..2u64 { s.picks.record("c", HISTORY_PATH) }
+    s.refresh()
+    assert s.hits[0] is .History && s.hits.len() == ROWS
+    forget(mut s)
+    assert s.sel == ROWS - 1 && s.selected() == .Some(.History) && s.hits.len() == ROWS
+    let back = Picks.from_text("query\tcl\t${HISTORY_PATH}\t\nrecent\t${HISTORY_PATH}\n")
+    assert back.learned("cl") == .Some(HISTORY_PATH) && back.recent == [HISTORY_PATH]
 }
 
 test "every opening or switch starts with an empty query" {

@@ -14,8 +14,8 @@ Install (builds, copies to `/Applications/Vein.app` and starts it as the launchd
 ./install.sh
 ```
 
-Press the hotkey (Cmd-Space by default), type, press Enter. The panel opens on the apps you used
-last. What you type searches the names of apps and the text of what you copied, in one list: apps
+Press the hotkey (Cmd-Space by default), type, press Enter. The panel opens on what you opened
+with it last. What you type searches the names of apps and the text of what you copied, in one list: apps
 first, then clips. Clips appear only once you type or press the clipboard hotkey, so opening the
 panel never shows what you copied. The letters that matched are marked. Arrow keys move, Escape or
 clicking elsewhere closes, and Cmd-Q in the panel quits Vein. After Cmd-Q, start it again with:
@@ -37,7 +37,7 @@ and Escape closes only the menu. Two of its actions also have keys that work wit
 |---|---|---|
 | Open | an app | Enter |
 | Show in Finder | an app | Cmd-Enter |
-| Forget the pick for what you typed | the app you taught Vein for it | |
+| Forget the pick for what you typed | what you taught Vein for it | |
 | Put on the clipboard | a clip or an answer | Enter |
 | Delete | a clip | Cmd-Backspace |
 
@@ -61,9 +61,11 @@ Cmd-Space, free it in your other launcher first.
 
 <img src="docs/clipboard.png" width="640" alt="Clipboard mode with made-up clips, newest first; the selected one shows five lines of code">
 
-Option-V opens the same panel on only what you copied, newest first. So does typing `clipboard` in
-the app search and pressing Enter: from `clip` on, "Clipboard history" is the first row, behind only
-an app you taught Vein for that text. Type to search the text and
+Option-V opens the same panel on only what you copied, newest first. So does "Clipboard
+history" in the app search. It is found by the start of its name and ranks like an app: open it twice
+in a row from `cl`, say, and it comes first for `cl`. From `clip` on it is first anyway, behind only
+an app you taught Vein for that text. Once opened from the search, it is also listed among what you
+opened last. Type to search the text and
 the app name. Enter or a click puts that text on the clipboard and closes the panel; then press
 Cmd-V in the app you were in (Vein doesn't type for you). Cmd-Backspace deletes the selected clip,
 here and among the apps; with an app selected it clears what you typed. Down past the eighth row
@@ -112,7 +114,8 @@ too to remove them.
 part of the name, scattered letters. Ties go to the shorter name, then the alphabet. Picking the
 same app twice in a row for the same text teaches it; it takes two different picks in a row to
 replace it. A small drop marks the app you taught it. To undo that, type the same text, press Cmd-K
-on the app and choose "Forget the pick"; it then ranks like any other app for that text.
+on the app and choose "Forget the pick"; it then ranks like any other app for that text. All of this
+goes for "Clipboard history" too.
 
 Picks are stored in `~/Library/Application Support/Vein/picks.tsv`. Delete the file to start over.
 Vein makes no network requests.

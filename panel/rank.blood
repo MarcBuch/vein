@@ -167,16 +167,48 @@ pub fn search(apps: [App], picks: Picks, query: str, limit: u64) -> Vec<u64> {
     hits.sort_by { a, b =>
         if a.tier != b.tier { return a.tier.cmp(b.tier) }
         if a.score != b.score { return b.score.cmp(a.score) }
-        let (x, y) = (a.ix, b.ix)
-        if apps[x].lower.len() != apps[y].lower.len() { return apps[x].lower.len().cmp(apps[y].lower.len()) }
-        let by_name = apps[x].lower.cmp(apps[y].lower)
-        if by_name is .Equal { apps[x].path.cmp(apps[y].path) } else { by_name }
+        by_name(apps[a.ix], apps[b.ix])
     }
     for h in hits {
         if out.len() >= limit { break }
         out.push(h.ix)
     }
     out
+}
+
+/// The order within a tier: the shorter name, then the alphabet.
+priv fn by_name(a: App, b: App) -> Ordering {
+    if a.lower.len() != b.lower.len() { return a.lower.len().cmp(b.lower.len()) }
+    let names = a.lower.cmp(b.lower)
+    if names is .Equal { a.path.cmp(b.path) } else { names }
+}
+
+/// Where `extra`, which is not in `apps`, belongs in `found`, the result of `search` for the same
+/// query: where it would be if it were an app. It is only found by the start of its name; `.None`
+/// is no match. From `sure` letters on, only an app learned for the query goes ahead of it.
+fn place_in(found: [u64], apps: [App], extra: App, picks: Picks, query: str, sure: u64) -> Option<u64> {
+    let q = normal(query)
+    if q.is_empty() {
+        let at: u64 = 0
+        for path in picks.recent {
+            if path == extra.path { return .Some(at) }
+            if index_of(apps, path) is .Some(_) { at += 1 }
+        }
+        return .None
+    }
+    let .Some(tier) = tier_of(extra, q) else { return .None }
+    if tier > 1 { return .None }
+    let learned = picks.learned(q) ?? ""
+    if learned == extra.path { return .Some(0) }
+    for i in 0..found.len {
+        let a: view App = apps[found[i]]
+        if a.path == learned { continue }
+        if q.len() >= sure { return .Some(i) }
+        // Scattered letters have no tier and rank last.
+        let other = tier_of(a, q) ?? 5
+        if tier < other || (tier == other && by_name(extra, a) is .Less) { return .Some(i) }
+    }
+    .Some(found.len)
 }
 
 pub fn index_of(apps: [App], path: str) -> Option<u64> {

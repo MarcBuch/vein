@@ -312,25 +312,25 @@ test "a clip shows its app's icon if that app is installed" {
 }
 
 test "once a row is chosen, more keys in the same batch do nothing until the next hotkey" {
-    for query in ["", "c"] {
+    for query in ["", "k"] {
         let s = State { now: 5 }
-        for i in 0..5u64 { let _ = s.clips.add("c${i}", "Q", 1) }
+        for i in 0..5u64 { let _ = s.clips.add("k${i}", "Q", 1) }
         let w = ui.Scene.open<Msg>(128, W, H)
         ui.dispatch_with(mut w, mut s, if query.is_empty() { .SummonClips } else { .Summon }, draw, on)
         ui.dispatch_with(mut w, mut s, .Type(query.clone()), draw, on)
         tap(mut w, mut s, .Down)
         tap(mut w, mut s, .Down)
         tap(mut w, mut s, .Enter)
-        assert s.copy == .Some("c2") && !s.open
+        assert s.copy == .Some("k2") && !s.open
         tap(mut w, mut s, .Enter)
         cmd(mut w, mut s, .Backspace)
         cmd(mut w, mut s, .Enter)
         cmd(mut w, mut s, .Char { ch: 'k' })
-        assert s.copy == .Some("c2") && s.clips.items.len() == 5 && !s.menu && s.reveal is .None
+        assert s.copy == .Some("k2") && s.clips.items.len() == 5 && !s.menu && s.reveal is .None
         tap(mut w, mut s, .Hotkey { id: CLIP_HOTKEY_ID })
         tap(mut w, mut s, .Down)
         tap(mut w, mut s, .Enter)
-        assert s.copy == .Some("c4") && !s.open
+        assert s.copy == .Some("k4") && !s.open
     }
 }
 
