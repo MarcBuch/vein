@@ -168,3 +168,33 @@ test "the hotkey also closes the panel, and Enter with no match does nothing" {
     press(mut w, mut s, .Hotkey { id: HOTKEY_ID })
     assert !s.open
 }
+
+/// The relative luminance of a colour, from its linear channels.
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// `fg` over an opaque `back`, blended in linear light as the window does it.
+priv fn over_glass(fg: ui.Color, back: ui.Color) -> ui.Color {
+    ui.Color {
+        r: fg.a * fg.r + (1.0 - fg.a) * back.r, g: fg.a * fg.g + (1.0 - fg.a) * back.g
+        b: fg.a * fg.b + (1.0 - fg.a) * back.b, a: 1.0
+    }
+}
+
+/// The WCAG contrast ratio of two colours, from 1 to 21.
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (hi, lo) = if luminance(a) > luminance(b) { (luminance(a), luminance(b)) } else { (luminance(b), luminance(a)) }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// The contrast of the panel's `muted` or `red` text over a `backdrop` grey, in one appearance.
+priv fn text_contrast(dark: bool, red: bool, backdrop: u32) -> f32 {
+    let c = look_of(dark)
+    let glass = over_glass(c.panel, ui.Color.from_rgb(backdrop, 1.0))
+    contrast(if red { c.red } else { c.muted }, glass)
+}
+
+test "muted and red text stay readable over the glass, at the panel's alpha" {
+    // A frosted grey backdrop is the hard case: the blur leaves little of the desktop to show.
+    assert text_contrast(true, false, 0x505050) >= 4.5 && text_contrast(true, true, 0x505050) >= 4.5
+    assert text_contrast(false, false, 0xA0A0A0) >= 4.5 && text_contrast(false, true, 0xA0A0A0) >= 4.5
+}

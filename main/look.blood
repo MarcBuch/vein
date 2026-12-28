@@ -77,3 +77,46 @@ pub fn load_faces_from(mut sh: ui.Window, regular: str, bold: str) -> Faces need
     let _ = sh.font_features(ui.FACE_USER + 1u8, PLAIN)
     Faces { regular: ui.FACE_USER, bold: ui.FACE_USER + 1u8 }
 }
+
+/// The grain under the glass, one for each appearance, both uploaded into one window.
+@derive(Copy)
+pub struct Grain { dark: ui.ImageId, light: ui.ImageId }
+
+/// Uploads both grains into `sh`. Each is one texel per physical pixel of the panel at its largest
+/// (2x), so it is never stretched when the panel changes height.
+pub fn use_grain(mut sh: ui.Window) -> Grain needs { ui.WindowHost } {
+    let w = (panel.W * 2.0).to_u64()
+    let h = (panel.MAX_H * 2.0).to_u64()
+    Grain { dark: sh.upload_image(grain_texels(true).view_of(), w, h), light: sh.upload_image(grain_texels(false).view_of(), w, h) }
+}
+
+/// The grain for the appearance `dark`.
+pub fn grain_for(g: Grain, dark: bool) -> ui.ImageId { if dark { g.dark } else { g.light } }
+
+/// A pixel is lighter or darker by about one 8-bit level, so the smooth glass doesn't split into
+/// bands. Lighter and darker are equally likely, so the average colour barely moves. The colours
+/// and alphas are chosen per appearance, as blending is linear: on dark, a mid grey at 1/255 lightens
+/// and black at 15/255 darkens; on light, white at 9/255 lightens and black at 4/255 darkens.
+priv fn grain_texels(dark: bool) -> Vec<u8> {
+    let (up, up_alpha, down_alpha): (u8, u8, u8) = if dark { (150, 1, 15) } else { (255, 9, 4) }
+    let n = (panel.W * 2.0).to_u64() * (panel.MAX_H * 2.0).to_u64()
+    let out: Vec<u8> = Vec.with_capacity(n * 4)
+    for i in 0..n {
+        let k = hash(i) % 4
+        if k == 0 {
+            out.push(up); out.push(up); out.push(up); out.push(up_alpha)
+        } else if k == 1 {
+            out.push(0); out.push(0); out.push(0); out.push(down_alpha)
+        } else {
+            out.push(0); out.push(0); out.push(0); out.push(0)
+        }
+    }
+    out
+}
+
+/// A 32-bit hash of `n`, the same every run. Each product is below 2^64, so nothing wraps.
+priv fn hash(n: u64) -> u64 {
+    let a = (n * 2654435761) % 4294967296
+    let b = ((a ^ (a >> 15)) * 2246822519) % 4294967296
+    b ^ (b >> 13)
+}

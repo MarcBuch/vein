@@ -113,10 +113,11 @@ priv fn place(mut sh: ui.Window, h: f32) needs { ui.WindowHost } {
     let _ = sh.set_panel_origin(at.0, at.1)
 }
 
-/// Takes over the Mac's appearance and motion settings as they are now.
-priv fn dress(mut sh: ui.Window, mut s: panel.State) needs { ui.WindowHost, NativeSys } {
+/// Takes over the Mac's appearance and motion settings as they are now, and the grain for it.
+priv fn dress(mut sh: ui.Window, mut s: panel.State, grain: Grain) needs { ui.WindowHost, NativeSys } {
     s.dark = dark_mode()
     s.still = reduce_motion()
+    s.grain = grain_for(grain, s.dark)
     let _ = apply_look(mut sh, s.dark)
 }
 
@@ -190,7 +191,8 @@ priv fn run(home: str, o: Opts) -> u8
     let seen: Vec<Seen> = []
     let s = panel.State { apps: installed_seen(home, mut seen), picks: loaded ?? panel.Picks {}, clips: move history, has_clips: clips_on }
     use_faces(mut sh, mut s)
-    dress(mut sh, mut s)
+    let grain = use_grain(mut sh)
+    dress(mut sh, mut s, grain)
     s.refresh()
     let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
     defer w.close()
@@ -270,7 +272,7 @@ priv fn run(home: str, o: Opts) -> u8
             // Only when a folder changed: checking that is one `stat` per folder.
             if s.mode is .Apps && changed(seen) { s.apps = installed_seen(home, mut seen) }
             if clips_on { let _ = capture(mut s, mut watch) }
-            dress(mut sh, mut s)
+            dress(mut sh, mut s, grain)
             s.refresh()
             let _ = fit(mut sh, mut w, mut s, s.height())
             w.invalidate()
@@ -308,13 +310,15 @@ priv fn run(home: str, o: Opts) -> u8
 priv struct Pose { light: bool = false, menu: bool = false, down: u64 = 0 }
 
 /// An offscreen window and scene for `s`, with the panel's fonts and `s.dark`'s look.
-priv fn offscreen(mut s: panel.State) -> (ui.Window, ui.Scene<panel.Msg>) needs { ui.WindowHost, NativeSys } {
+priv fn offscreen(mut s: panel.State) -> (ui.Window, ui.Scene<panel.Msg>, Grain) needs { ui.WindowHost, NativeSys } {
     let sh = ui.Window.open(panel.W, panel.H, "Vein", if s.dark { .Dark } else { .Light }, .Headless {})
     let w = ui.Scene.open<panel.Msg>(128, panel.W, panel.H)
     w.prefer(.Instant)
     use_faces(mut sh, mut s)
     let _ = apply_look(mut sh, s.dark)
-    (move sh, move w)
+    let grain = use_grain(mut sh)
+    s.grain = grain_for(grain, s.dark)
+    (move sh, move w, grain)
 }
 
 priv fn paint_offscreen(mut s: panel.State, mut sh: ui.Window, mut w: ui.Scene<panel.Msg>) needs { ui.WindowHost } {
@@ -327,7 +331,7 @@ priv fn paint_offscreen(mut s: panel.State, mut sh: ui.Window, mut w: ui.Scene<p
 /// Dark unless the pose says light, whatever the Mac is set to.
 priv fn shoot(move s: panel.State, move summon: panel.Msg, file: str, query: str, p: Pose) -> u8 needs { ui.WindowHost, NativeSys } {
     s.dark = !p.light
-    let (sh, w) = offscreen(mut s)
+    let (sh, w, _) = offscreen(mut s)
     defer sh.close()
     defer w.close()
     ui.dispatch_with(mut w, mut s, move summon, panel.draw, panel.on)
@@ -389,7 +393,7 @@ priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio,
     let s = shot_state(home)
     for i in 0..188u64 { let _ = s.clips.add("Made-up entry ${i} with some text to search", "Notes", SHOT_NOW) }
     s.dark = dark_mode()
-    let (sh, w) = offscreen(mut s)
+    let (sh, w, grain) = offscreen(mut s)
     defer sh.close()
     defer w.close()
     ui.dispatch_with(mut w, mut s, .Summon, panel.draw, panel.on)
@@ -416,7 +420,7 @@ priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio,
         if changed(seen) { s.apps = installed_seen(home, mut seen) }
         s.open = false
         ui.dispatch_with(mut w, mut s, .Summon, panel.draw, panel.on)
-        dress(mut sh, mut s)
+        dress(mut sh, mut s, grain)
         w.invalidate()
         paint_offscreen(mut s, mut sh, mut w)
         summon.push(std.sys.Clock.now() - t0)

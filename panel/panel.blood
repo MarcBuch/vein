@@ -90,6 +90,8 @@ pub struct State {
     pub mono_bold: u8 = ui.FACE_MONO
     /// Copies are recorded in this run, set by the main loop. Without them the search offers only apps.
     pub has_clips: bool = true
+    /// The grain under the glass for this appearance, set by the main loop. `none` draws no grain.
+    pub grain: ui.ImageId = ui.ImageId.none()
 }
 
 /// The matches for the current query. A blank query in app mode lists recent apps and no clips:
@@ -370,10 +372,10 @@ priv struct Look {
     shadow: f32
 }
 
-priv fn Look.of(dark: bool) -> Look {
+priv fn look_of(dark: bool) -> Look {
     if dark {
         Look {
-            panel: ui.Color.from_rgb(0x110D0F, 0.84), edge: ui.Color.from_rgb(0xFFFFFF, 0.13)
+            panel: ui.Color.from_rgb(0x110D0F, 0.70), edge: ui.Color.from_rgb(0xFFFFFF, 0.13)
             ink: ui.Color.from_rgb(0xF5F1F2, 1.0), muted: ui.Color.from_rgb(0xB3A9AC, 1.0), red: ui.Color.from_rgb(0xFF6276, 1.0)
             picked: ui.Color.from_rgb(0xFFFFFF, 0.14), hover: ui.Color.from_rgb(0xFFFFFF, 0.06), cap: ui.Color.from_rgb(0xFFFFFF, 0.34)
             stamp: ui.Color.from_rgb(0xEA2F49, 1.0), stamp_ink: ui.Color.from_rgb(0x0A0A0A, 1.0)
@@ -381,7 +383,7 @@ priv fn Look.of(dark: bool) -> Look {
         }
     } else {
         Look {
-            panel: ui.Color.from_rgb(0xE9E6E7, 0.86), edge: ui.Color.from_rgb(0x280A10, 0.14)
+            panel: ui.Color.from_rgb(0xE9E6E7, 0.74), edge: ui.Color.from_rgb(0x280A10, 0.14)
             ink: ui.Color.from_rgb(0x1A1214, 1.0), muted: ui.Color.from_rgb(0x65585C, 1.0), red: ui.Color.from_rgb(0xAE1029, 1.0)
             picked: ui.Color.from_rgb(0x3C101A, 0.11), hover: ui.Color.from_rgb(0x3C101A, 0.05), cap: ui.Color.from_rgb(0x280A10, 0.36)
             stamp: ui.Color.from_rgb(0xDC1F3A, 1.0), stamp_ink: ui.Color.from_rgb(0xFFFFFF, 1.0)
@@ -416,7 +418,7 @@ priv struct RowInk {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let c = Look.of(s.dark)
+    let c = look_of(s.dark)
     let root = v.style(ui.Style {
         bg: .Some(c.panel), radius: 26.0, corners: .Squircle
         border_w: 1.0, border: .Some(wash(c.panel, c.edge)), clip_children: true
@@ -425,6 +427,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Hotkey { id: CLIP_HOTKEY_ID }, ui.Mods {}, .SummonClips)
     v.key(.Escape, ui.Mods {}, .Close)
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        // First, so it lies under everything; the root clips it to the rounded panel.
+        if !s.grain.is_none() {
+            v.image("grain", ui.Size { w: W, h: MAX_H }, s.grain)
+            v.decorative()
+        }
         v.col("body", ui.Box { h: .Fill }) { mut v =>
             if !s.open {
                 // Loads every icon while hidden: the first read of one can take over 100 ms.
