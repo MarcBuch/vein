@@ -165,8 +165,8 @@ priv fn run(home: str, o: Opts) -> u8
         std.sys.Stdio.eprintln("vein: another app already uses this hotkey")
         return 3
     }
-    // The benchmark never touches the clipboard. Without a clipboard hotkey there is no way to
-    // see the history, so then nothing is recorded either.
+    // The benchmark never touches the clipboard. Without a clipboard hotkey there is no history:
+    // nothing is recorded, and the search doesn't offer it.
     let clips_on = false
     if o.presses == 0 {
         if o.clip_mods is .Some(m) {

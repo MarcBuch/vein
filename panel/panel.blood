@@ -12,6 +12,9 @@ pub const HOTKEY_ID: u32 = 1
 pub const CLIP_HOTKEY_ID: u32 = 2
 /// How many of the rows apps take when clips fill the rest.
 const APP_ROWS: u64 = 6
+/// The row that opens clipboard mode, offered once this many letters of its name are typed.
+const HISTORY: str = "Clipboard history"
+const HISTORY_MIN: u64 = 4
 
 const BAR_H: f32 = 68.0
 const FOOT_H: f32 = 54.0
@@ -37,9 +40,10 @@ const CLIP_COLS: u64 = 64
 @derive(Eq, Copy)
 pub enum Mode { Apps, Clips }
 
-/// One row: an index into `apps` or into `clips.items`, or the answer to a calculation.
+/// One row: an index into `apps` or into `clips.items`, the answer to a calculation, or
+/// the way into clipboard mode.
 @derive(Eq, Copy)
-pub enum Row { App(u64), Clip(u64), Answer }
+pub enum Row { App(u64), Clip(u64), Answer, History }
 
 /// What the actions menu offers for a row.
 @derive(Eq, Copy)
@@ -54,7 +58,8 @@ pub struct State {
     pub picks: Picks = Picks {}
     pub mode: Mode = .Apps
     pub query: str = ""
-    /// Matches, best first: apps and then clips in app mode, only clips in clipboard mode.
+    /// Matches, best first: an answer or the way to the history, apps and then clips in app mode;
+    /// only clips in clipboard mode.
     pub hits: Vec<Row> = []
     /// Index into `hits`.
     pub sel: u64 = 0
@@ -104,15 +109,33 @@ priv fn State.find(s: State) -> Vec<Row> {
         for i in find_clips(s.clips, s.query, s.clips.items.len(), true) { out.push(.Clip(i)) }
         return out
     }
-    // The answer, if any, is the first row; apps and clips share the rest.
+    // The answer or the way to the history, if any, is the first row; apps and clips share the
+    // rest. Only an app learned for the query goes ahead of the history.
     if s.answer is .Some(_) { out.push(.Answer) }
-    let room = ROWS - out.len()
+    let history = s.offers_history()
+    let room = ROWS - out.len() - (if history { 1 } else { 0 })
     let apps = search(s.apps, s.picks, s.query, room)
     let clips: Vec<u64> = []
     if !s.blank_query() { clips = find_clips(s.clips, s.query, room - std.num.min(apps.len(), APP_ROWS), false) }
-    for i in 0..std.num.min(apps.len(), room - clips.len()) { out.push(.App(apps[i])) }
+    let learned = !apps.is_empty() && s.learned_for_query(apps[0])
+    if history && !learned { out.push(.History) }
+    for i in 0..std.num.min(apps.len(), room - clips.len()) {
+        out.push(.App(apps[i]))
+        if history && learned && i == 0 { out.push(.History) }
+    }
     for i in clips { out.push(.Clip(i)) }
     out
+}
+
+/// The query is the start of `HISTORY`, and there is a history in this run.
+priv fn State.offers_history(s: State) -> bool {
+    let q = normal(s.query)
+    s.has_clips && q.len() >= HISTORY_MIN && std.text.lower(HISTORY).starts_with(q)
+}
+
+priv fn State.learned_for_query(s: State, app: u64) -> bool {
+    let .Some(path) = s.picks.learned(normal(s.query)) else { return false }
+    s.apps[app].path == path
 }
 
 priv fn State.blank_query(s: State) -> bool { normal(s.query).is_empty() }
@@ -131,7 +154,7 @@ fn State.selected_key(s: State) -> (str, str) {
     match s.selected() {
         .Some(.App(a)) => (s.apps[a].path.clone(), "")
         .Some(.Clip(c)) => ("", s.clips.items[c].text.clone())
-        .Some(.Answer) => ("", "")
+        .Some(.Answer) | .Some(.History) => ("", "")
         .None => ("", "")
     }
 }
@@ -190,14 +213,16 @@ priv fn State.no_history(s: State) -> bool { s.mode is .Clips && s.clips.items.i
 /// A calculation was started with `=` in app mode: with no rows it says what to type instead.
 priv fn State.calc_query(s: State) -> bool { s.mode is .Apps && s.query.trim().starts_with("=") }
 
-/// The first app row: row 0, or row 1 under an answer. Answer always stays at row 0.
-priv fn State.first_app(s: State) -> u64 { if s.answer is .Some(_) { 1 } else { 0 } }
+/// The first app row: row 0, or row 1 under an answer or the way to the history.
+priv fn State.first_app(s: State) -> u64 {
+    let .Some(row) = s.hits.get_cloned(0) else { return 0 }
+    if row is .Answer || row is .History { 1 } else { 0 }
+}
 
 /// The app learned for exactly the current query, if it is the first app row.
 priv fn State.taught(s: State) -> Option<u64> {
     let .Some(.App(i)) = s.hits.get_cloned(s.first_app()) else { return .None }
-    let .Some(path) = s.picks.learned(normal(s.query)) else { return .None }
-    if s.apps[i].path == path { .Some(i) } else { .None }
+    if s.learned_for_query(i) { .Some(i) } else { .None }
 }
 
 /// What the menu offers for the selected row; empty if nothing is selected.
@@ -206,6 +231,7 @@ pub fn State.acts(s: State) -> Vec<Act> {
         .Some(.App(i)) => if s.taught() == .Some(i) { [.Open, .Reveal, .Forget] } else { [.Open, .Reveal] }
         .Some(.Clip(_)) => [.Copy, .Delete]
         .Some(.Answer) => [.Copy]
+        .Some(.History) => [.Open]
         .None => []
     }
 }
@@ -248,6 +274,7 @@ pub fn field_id() -> ui.Id { ui.key("root").child("body").child("bar").child("qu
 priv fn choose(mut s: State, row: u64) {
     if row >= s.hits.len() { return }
     s.menu = false
+    if s.hits[row] is .History { enter(mut s, .Clips); return }
     s.open = false
     match s.hits[row] {
         .App(i) => {
@@ -263,6 +290,7 @@ priv fn choose(mut s: State, row: u64) {
             s.copy = .Some(k.text.clone())
         }
         .Answer => { if s.answer is .Some(text) { s.copy = .Some(text.clone()) } }
+        .History => {}
     }
 }
 
@@ -321,12 +349,14 @@ priv fn run_act(mut s: State, ix: u64) {
 /// The mode's hotkey closes the panel if that mode is open, otherwise opens it in that mode.
 /// Either way the next opening starts with an empty query.
 priv fn summon(mut s: State, mode: Mode) {
-    if s.open && s.mode == mode {
-        s.open = false
-    } else {
-        s.open = true
-        s.mode = mode
-    }
+    let close = s.open && s.mode == mode
+    enter(mut s, mode)
+    s.open = !close
+}
+
+/// Changes to `mode` with an empty query.
+priv fn enter(mut s: State, mode: Mode) {
+    s.mode = mode
     s.query = ""
     s.refresh()
 }
@@ -362,7 +392,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let at = if s.menu { s.act } else { s.sel }
             if s.menu { run_act(mut s, at) } else { choose(mut s, at) }
         }
-        .Open(row) => choose(mut s, row)
+        // The history row keeps the panel open, so there the click has to give the keyboard back.
+        .Open(row) => { choose(mut s, row); if s.open { cmds.focus(field_id()) } }
         .Delete => delete(mut s)
         .Reveal => reveal(mut s)
         // A click moves the keyboard to what was clicked; it belongs in the field.
@@ -518,6 +549,7 @@ priv fn draw_list(s: State, c: Look, mut v: ui.View<Msg>) {
                     .App(a) => draw_app(s, a, taught == .Some(a), k, c.stamp, mut v)
                     .Clip(n) => draw_clip(s, n, i == s.sel, k, c, mut v)
                     .Answer => draw_answer(s.answer.clone() ?? "", k, c, mut v)
+                    .History => draw_history(s, k, c, mut v)
                 }
             }
         }
@@ -529,27 +561,7 @@ priv fn draw_app(s: State, ix: u64, taught: bool, k: RowInk, stamp: ui.Color, mu
     let a: view App = s.apps[ix]
     v.icon("icon", a.path, ui.Size { w: LINE_H, h: LINE_H }, ui.IconSpec { kind: .File, tint: .Native {} })
     v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        let hits = matched(a, s.query)
-        // The stamps need room beside the letters; a name that long is shown plain and cut.
-        let bold = ui.Font.sized(16.0, ui.FACE_BOLD)
-        let room = TEXT_W - 24.0 - 7.0 * hits.len().to_f32()
-        if v.measure_text(a.name, bold) > room {
-            v.text_box("name", a.name, .Fill, .Fixed(LINE_H), k.name)
-        } else {
-            let at: u64 = 0
-            for i in 0..hits.len() {
-                let h = hits[i]
-                if h.from > at { v.text("a${i}", a.name[at..h.from], k.name) }
-                v.row("b${i}", ui.Box { w: .Hug, style: k.stamp }) { mut v =>
-                    let on = a.name[h.from..h.to]
-                    draw_stamp(v.measure_text(on, bold) + 6.0, stamp, mut v)
-                    v.text("on", on, k.stamped)
-                }
-                v.spacer("c${i}", .Fixed(1.0), .Fixed(1.0))
-                at = h.to
-            }
-            if at < a.name.len() { v.text("rest", a.name[at..a.name.len()], k.name) }
-        }
+        draw_name(a.name, matched(a, s.query), k, stamp, mut v)
         if taught {
             v.spacer("gap", .Fixed(ROW_GAP), .Fixed(1.0))
             // Centred it would start at half a point and blur.
@@ -557,6 +569,39 @@ priv fn draw_app(s: State, ix: u64, taught: bool, k: RowInk, stamp: ui.Color, mu
         }
     }
     draw_kind("App", k.app_kind, mut v)
+}
+
+/// The row that opens clipboard mode, marked like an app's.
+priv fn draw_history(s: State, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    draw_tile("doc.on.clipboard", k, c, mut v)
+    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
+        draw_name(HISTORY, [Span { from: 0, to: normal(s.query).len() }], k, c.stamp, mut v)
+    }
+    draw_kind("Vein", k.app_kind, mut v)
+}
+
+/// A row's name with the letters in `hits` on stamps.
+priv fn draw_name(name: str, hits: Vec<Span>, k: RowInk, stamp: ui.Color, mut v: ui.View<Msg>) {
+    // The stamps need room beside the letters; a name that long is shown plain and cut.
+    let bold = ui.Font.sized(16.0, ui.FACE_BOLD)
+    let room = TEXT_W - 24.0 - 7.0 * hits.len().to_f32()
+    if v.measure_text(name, bold) > room {
+        v.text_box("name", name, .Fill, .Fixed(LINE_H), k.name)
+        return
+    }
+    let at: u64 = 0
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.from > at { v.text("a${i}", name[at..h.from], k.name) }
+        v.row("b${i}", ui.Box { w: .Hug, style: k.stamp }) { mut v =>
+            let on = name[h.from..h.to]
+            draw_stamp(v.measure_text(on, bold) + 6.0, stamp, mut v)
+            v.text("on", on, k.stamped)
+        }
+        v.spacer("c${i}", .Fixed(1.0), .Fixed(1.0))
+        at = h.to
+    }
+    if at < name.len() { v.text("rest", name[at..name.len()], k.name) }
 }
 
 /// The block behind matched letters, `w` wide: like a cut-out of paper, a little hollow at the
@@ -656,7 +701,7 @@ priv fn draw_foot(s: State, c: Look, mut v: ui.View<Msg>) {
         let .Some(row) = s.selected() else { return }
         v.row("go", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 8.0, align: .Center, style: button }) { mut v =>
             v.on_click(.Open(s.sel))
-            v.text("verb", if row is .App(_) { "Open" } else { "Copy" }, ink)
+            v.text("verb", if row is .App(_) || row is .History { "Open" } else { "Copy" }, ink)
             draw_cap("k", "↩", ui.FACE_REGULAR, c, c.panel, mut v)
         }
         v.row("more", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 5.0, align: .Center, style: button }) { mut v =>
@@ -715,6 +760,7 @@ priv fn State.menu_title(s: State) -> str {
         .Some(.App(i)) => s.apps[i].name.clone()
         .Some(.Clip(i)) => if s.clips.items[i].app.is_empty() { "Clip" } else { "Clip from ${s.clips.items[i].app}" }
         .Some(.Answer) => "Answer"
+        .Some(.History) => HISTORY.clone()
         .None => ""
     }
 }

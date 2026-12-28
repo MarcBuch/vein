@@ -56,6 +56,58 @@ test "each hotkey opens its mode, closes its own mode and switches from the othe
     assert s.open && s.mode is .Clips
 }
 
+test "typing clipboard in app mode offers the history first, and Enter opens it" {
+    let s = State { apps: some_apps(), clips: history(3), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "cli")
+    assert !s.hits.contains(.History)
+    typed(mut w, mut s, "p")
+    assert s.selected() == .Some(.History) && s.hits.len() == 4
+    typed(mut w, mut s, "board")
+    assert s.selected() == .Some(.History) && s.acts() == [.Open]
+    tap(mut w, mut s, .Enter)
+    assert s.open && s.mode is .Clips && s.query.is_empty() && s.hits.len() == 3
+    assert s.copy is .None && s.launch is .None && !s.picks_dirty && !s.dirty
+    typed(mut w, mut s, "clip 1")
+    assert s.query == "clip 1" && s.hits.len() == 1
+    tap(mut w, mut s, .Enter)
+    assert !s.open && s.copy == .Some("clip 1")
+}
+
+test "a click on the history row opens it and leaves the keyboard in the field" {
+    let s = State { apps: some_apps(), clips: history(3), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "Clipboard")
+    ui.dispatch_with(mut w, mut s, .Open(0), draw, on)
+    assert s.open && s.mode is .Clips && s.query.is_empty()
+    typed(mut w, mut s, "2")
+    assert s.query == "2" && s.hits.len() == 1
+}
+
+test "without a history nothing offers it, and clipboard mode doesn't offer itself" {
+    let s = State { apps: some_apps(), has_clips: false, open: true, query: "clipboard" }
+    s.refresh()
+    assert !s.hits.contains(.History)
+    let c = State { clips: history(3), mode: .Clips, open: true, query: "clip" }
+    c.refresh()
+    assert c.hits.len() == 3 && !c.hits.contains(.History)
+}
+
+test "an app learned for the query stays ahead of the history row, until it is forgotten" {
+    let s = State { apps: [App.new("Clip Studio", "/clip"), App.new("Clipper", "/clipper")], clips: history(9), open: true, query: "clip" }
+    s.refresh()
+    assert s.hits[0] is .History && s.hits.len() == ROWS
+    s.picks.record("clip", "/clip")
+    s.picks.record("clip", "/clip")
+    s.refresh()
+    assert s.hits[0] == .App(0) && s.hits[1] is .History && s.hits[2] == .App(1) && s.hits.len() == ROWS
+    assert s.acts() == [.Open, .Reveal, .Forget]
+    forget(mut s)
+    assert s.hits[0] is .History && s.selected() == .Some(.App(0)) && s.hits.len() == ROWS
+}
+
 test "every opening or switch starts with an empty query" {
     let (w, s) = opened_clips(5)
     typed(mut w, mut s, "clip 3")

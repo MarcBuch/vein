@@ -61,7 +61,9 @@ Cmd-Space, free it in your other launcher first.
 
 <img src="docs/clipboard.png" width="640" alt="Clipboard mode with made-up clips, newest first; the selected one shows five lines of code">
 
-Option-V opens the same panel on only what you copied, newest first. Type to search the text and
+Option-V opens the same panel on only what you copied, newest first. So does typing `clipboard` in
+the app search and pressing Enter: from `clip` on, "Clipboard history" is the first row, behind only
+an app you taught Vein for that text. Type to search the text and
 the app name. Enter or a click puts that text on the clipboard and closes the panel; then press
 Cmd-V in the app you were in (Vein doesn't type for you). Cmd-Backspace deletes the selected clip,
 here and among the apps; with an app selected it clears what you typed. Down past the eighth row
@@ -75,8 +77,8 @@ switches to it. Every opening starts with an empty search.
 
 Choose the hotkey with `--clip-hotkey opt-v|cmd-shift-v|ctrl-v|off` (the default is `opt-v`). If
 another app already has it, Vein says so and carries on as a launcher with no clipboard history.
-`off` does the same on purpose: with no hotkey there is no way to see the history, so nothing is
-recorded.
+`off` does the same on purpose: nothing is recorded, and typing `clipboard` doesn't offer the
+history.
 
 **What is recorded:** plain text only, checked about twice a second while Vein runs; what was on
 the clipboard when Vein started is not recorded. Entries up to 100,000 bytes each, at most 200
