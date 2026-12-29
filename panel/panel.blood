@@ -18,7 +18,6 @@ const HISTORY: str = "Clipboard history"
 const HISTORY_PATH: str = "clipboard-history"
 /// From this many letters of its name on, only an app learned for them goes ahead of it.
 const HISTORY_SURE: u64 = 4
-
 const BAR_H: f32 = 68.0
 const FOOT_H: f32 = 54.0
 /// Eight rows.

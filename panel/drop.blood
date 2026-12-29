@@ -12,10 +12,7 @@ pub enum DropInk { White, Pink, Bright, Red, Deep }
 @derive(Copy)
 pub struct DropRun { x: u64, y: u64, n: u64, ink: DropInk }
 
-/// More runs than either size needs: the large one has 116.
-const DROP_RUNS: u64 = 128
-
-/// The first `n` of `runs` are used.
+/// The first `n` of `runs` are used. 128 is more than either size needs (the large one has 116).
 pub struct DropDots { w: u64, h: u64, n: u64, runs: [DropRun; 128] }
 
 /// Both sizes are worked out by the compiler, so drawing one only reads a table.
