@@ -30,10 +30,13 @@ priv fn no_event() -> ui.engine.HostEvent {
 
 priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
 
-priv fn store_dir(home: str) -> str { "${home}/Library/Application Support/Vein" }
+priv fn store_dir(home: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("VEIN_DATA_DIR") is .Some(dir) && !dir.is_empty() { return dir }
+    "${home}/Library/Application Support/Vein"
+}
 
 /// `.None` when the file is there but can't be read, so the caller doesn't overwrite it.
-priv fn load_picks(home: str) -> Option<panel.Picks> needs { std.sys.Fs } {
+priv fn load_picks(home: str) -> Option<panel.Picks> needs { std.sys.Env, std.sys.Fs } {
     let text = std.sys.Fs.read_text("${store_dir(home)}/picks.tsv") catch {
         std.sys.IoError { kind, .. } => if kind is .NotFound { return .Some(panel.Picks {}) } else { return .None }
         std.Malformed { .. } => return .None
@@ -41,20 +44,20 @@ priv fn load_picks(home: str) -> Option<panel.Picks> needs { std.sys.Fs } {
     .Some(panel.Picks.from_text(text))
 }
 
-priv fn save_picks(home: str, p: panel.Picks) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn save_picks(home: str, p: panel.Picks) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let dir = store_dir(home)
     std.sys.Fs.make_dir_all(dir)?
     std.sys.Fs.write_atomic("${dir}/picks.tsv", std.bytes.of_str(p.to_text()).view_of())?
 }
 
 /// Saves the picks if they changed.
-priv fn keep_picks(home: str, mut s: panel.State) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn keep_picks(home: str, mut s: panel.State) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if !s.picks_dirty { return }
     s.picks_dirty = false
     save_picks(home, s.picks) catch { _ => std.sys.Stdio.eprintln("vein: could not save your picks") }
 }
 
-priv fn clips_path(home: str) -> str { "${store_dir(home)}/clips.sealed" }
+priv fn clips_path(home: str) -> str needs { std.sys.Env } { "${store_dir(home)}/clips.sealed" }
 
 priv fn now_secs() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
 
@@ -98,7 +101,7 @@ priv fn put_back(mut s: panel.State, mut w: Watch, text: str) -> bool needs { Na
 
 /// Saves the history if it changed. An unwritable file is reported without contents and tried
 /// again at the next change.
-priv fn save_history(home: str, s: panel.State) needs { std.sys.Fs, std.sys.Stdio, NativeSys } {
+priv fn save_history(home: str, s: panel.State) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, NativeSys } {
     let key: Vec<u8> = []
     let ok = try { std.sys.Fs.make_dir_all(store_dir(home))?; true } catch { std.sys.IoError { .. } => false }
     if !ok || !save_clips(clips_path(home), key, s.clips) {
@@ -150,7 +153,7 @@ priv struct Opts {
 }
 
 priv fn run(home: str, o: Opts) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, NativeSys }
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, NativeSys }
 {
     let sh = ui.Window.open(panel.W, panel.H, "Vein", .Dark, .FloatingPanel { start_hidden: true })
     if !sh.is_open() {
@@ -352,7 +355,7 @@ priv fn shoot(move s: panel.State, move summon: panel.Msg, file: str, query: str
 const SHOT_NOW: i64 = 1_800_000_000
 
 /// App mode with the installed apps and `sample_clips`.
-priv fn shot_state(home: str) -> panel.State needs { std.sys.Fs } {
+priv fn shot_state(home: str) -> panel.State needs { std.sys.Env, std.sys.Fs } {
     panel.State { apps: installed(home), picks: load_picks(home) ?? panel.Picks {}, clips: sample_clips(SHOT_NOW), now: SHOT_NOW }
 }
 
@@ -395,7 +398,7 @@ priv fn report_us(what: str, move took: Vec<u64>) needs { std.sys.Stdio } {
 
 /// Times the work behind a summon (scan, rank, draw, submit) and behind each typed letter.
 /// The clipboard history is a full one, made up.
-priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, NativeSys } {
+priv fn bench(home: str) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, NativeSys } {
     let s = shot_state(home)
     for i in 0..188u64 { let _ = s.clips.add("Made-up entry ${i} with some text to search", "Notes", SHOT_NOW) }
     s.dark = dark_mode()

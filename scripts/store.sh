@@ -22,7 +22,7 @@ case "$verb" in
     test) b test "$@" ;;
     lint)
         if [ "$#" -eq 0 ]; then
-            b lint panel main
+            b lint panel main dev
         else
             b lint "$@"
         fi

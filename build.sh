@@ -11,7 +11,7 @@ DB="${BLOOD_DB:-$ROOT/.blood/store}"
 app=build/Vein.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 "$BLOOD" pkg fetch
-"$BLOOD" --db "$DB" lint panel main
+"$BLOOD" --db "$DB" lint panel main dev
 "$BLOOD" --db "$DB" build vein.main -o "$app/Contents/MacOS/vein"
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>

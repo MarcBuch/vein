@@ -1,5 +1,6 @@
-This is a Blood workspace of two packages (`workspace.blood`, one `package.blood` each).
+This is a Blood workspace of three packages (`workspace.blood`, one `package.blood` each: `panel`, `main`, `dev`).
 Run `./scripts/bootstrap.sh` once to install the pinned Blood toolchain (`scripts/toolchain.sh`), fetch dependencies, and create a local code-signing cert.
+Run `./scripts/dev.sh` for an isolated dev app (`build/Vein Dev.app`, `~/.vein-dev`, `.blood/hot-store`) that rebuilds and restarts on edits.
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
 Run `./scripts/store.sh check`, `./scripts/store.sh test`, and `./scripts/store.sh lint` from the root after edits (all auto-sync disk). `store.sh` also wraps `callers`, `show`, `tests`, `dead`, and `status`.
 
