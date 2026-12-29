@@ -1,6 +1,7 @@
 This is a Blood workspace of two packages (`workspace.blood`, one `package.blood` each).
+Run `./scripts/bootstrap.sh` once to install the pinned Blood toolchain (`scripts/toolchain.sh`), fetch dependencies, and create a local code-signing cert.
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` from the root after edits (both auto-sync disk).
+Run `./scripts/store.sh check`, `./scripts/store.sh test`, and `./scripts/store.sh lint` from the root after edits (all auto-sync disk). `store.sh` also wraps `callers`, `show`, `tests`, `dead`, and `status`.
 
 ## Where code goes
 
