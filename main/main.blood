@@ -255,6 +255,15 @@ priv fn run(home: str, o: Opts) -> u8
             if !show_in_finder(path) { std.sys.Stdio.eprintln("vein: could not show ${path} in Finder") }
             s.reveal = .None
         }
+        if s.caffeinate is .Some(on) {
+            if on {
+                if !caffeinate_start() { std.sys.Stdio.eprintln("vein: could not start caffeinate") }
+            } else {
+                caffeinate_stop()
+            }
+            s.caffeinate = .None
+            s.awake = caffeinated()
+        }
         if can_save { keep_picks(home, mut s) }
         if clips_on {
             if std.sys.Clock.now() >= watch.next_ns {
@@ -281,6 +290,7 @@ priv fn run(home: str, o: Opts) -> u8
             // Only when a folder changed: checking that is one `stat` per folder.
             if s.mode is .Apps && changed(seen) { s.apps = installed_seen(home, mut seen) }
             if clips_on { let _ = capture(mut s, mut watch) }
+            s.awake = caffeinated()
             dress(mut sh, mut s, grain)
             s.refresh()
             let _ = fit(mut sh, mut w, mut s, s.height())

@@ -37,6 +37,7 @@ and Escape closes only the menu. Two of its actions also have keys that work wit
 |---|---|---|
 | Open | an app | Enter |
 | Show in Finder | an app | Cmd-Enter |
+| Start / Stop | Caffeinate | Enter |
 | Forget the pick for what you typed | what you taught Vein for it | |
 | Put on the clipboard | a clip or an answer | Enter |
 | Delete | a clip | Cmd-Backspace |
@@ -56,6 +57,19 @@ if that ever happens.
 
 To choose another hotkey, run `./install.sh opt-space` or `./install.sh ctrl-space`. To use
 Cmd-Space, free it in your other launcher first.
+
+## Caffeinate
+
+Type `caf` and press Enter: the Mac stays awake, the panel closes, and Vein runs
+`/usr/bin/caffeinate -di -w <Vein's process id>` (no shell). `-di` keeps both the display and
+the system from sleeping. Do the same again to stop it; the row says Start or Stop at the bottom
+and "On" in its right column while it runs. It is found by the start of its name, ranks like an
+app and is listed among what you opened last. It ends when Vein quits, or if Vein crashes, and
+if you kill it yourself the row goes back to "Vein" the next time the panel opens. It is only a
+way to prevent idle sleep: closing the lid still sleeps the Mac.
+
+While it runs, Vein's drop with an open eye sits in the menu bar; click it and choose "Let the Mac sleep" to stop.
+The icon goes when caffeinate ends, also if you kill it yourself.
 
 ## Clipboard history
 
@@ -116,14 +130,15 @@ part of the name, scattered letters. Ties go to the shorter name, then the alpha
 same app twice in a row for the same text teaches it; it takes two different picks in a row to
 replace it. A small drop marks the app you taught it. To undo that, type the same text, press Cmd-K
 on the app and choose "Forget the pick"; it then ranks like any other app for that text. All of this
-goes for "Clipboard history" too.
+goes for "Clipboard history" and "Caffeinate" too.
 
 Picks are stored in `~/Library/Application Support/Vein/picks.tsv`. Delete the file to start over.
 Vein makes no network requests.
 
 The code is two packages. `panel/` decides what to show and has no access to files, the clipboard,
 the network or the clock. `main/` does everything that touches macOS and can't use the network or
-start other programs through Blood. The compiler enforces most of this through `caps` in each
+start other programs through Blood; the one program Vein starts, `caffeinate`, is started by
+`main/native/` through macOS. The compiler enforces most of this through `caps` in each
 `package.blood`; `main/boundary_tests.blood` checks the rest and says how to fix what it finds.
 
 | File | Holds |
@@ -132,12 +147,13 @@ start other programs through Blood. The compiler enforces most of this through `
 | `panel/math.blood` | calculations typed into the search, and how their answers are written |
 | `panel/picks.blood` | learning and recent apps |
 | `panel/clips.blood` | clipboard history: adding, searching, the saved format |
-| `panel/panel.blood` | what the panel shows and what keys do, in both modes |
+| `panel/panel.blood` | what keys do, and the rows they choose, in both modes |
+| `panel/draw.blood` | what the panel shows |
 | `panel/drop.blood` | the drop, in dots and in characters |
 | `main/apps.blood` | finding installed apps, and noticing that a folder changed |
 | `main/clipstore.blood` | sealing and writing `clips.sealed`, and reading it back |
 | `main/look.blood` | the window's glass, size and place, and loading the font |
-| `main/native.blood`, `main/native/` | clipboard, frontmost app, launching, Finder, appearance and encryption through macOS |
+| `main/native.blood`, `main/native/` | clipboard, frontmost app, launching, Finder, appearance, keeping the Mac awake and encryption through macOS |
 | `main/main.blood` | hotkeys, window, clipboard watching, pictures, benchmarks |
 | `assets/fonts/` | OpenMono and its licence |
 

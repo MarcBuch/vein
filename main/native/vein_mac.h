@@ -1,5 +1,5 @@
 /* Native macOS bridge for Vein (clipboard, frontmost app, app launching, Finder, appearance, bundled
- * files, App Nap, sealed files).
+ * files, App Nap, caffeinate, sealed files).
  *
  * Conventions: every byte buffer is (pointer, length) with explicit lengths, never NUL
  * terminated, and may contain NUL bytes. Output buffers are owned by the caller and are never
@@ -82,6 +82,19 @@ int32_t blood_vein_resource(const uint8_t *name, uint64_t name_len,
 
 /* Opts out of App Nap for the rest of the process lifetime; idempotent. */
 void blood_vein_stay_ready(void);
+
+/* Keeps the Mac awake with /usr/bin/caffeinate -di -w <Vein's pid>: the display and the system stay
+ * awake, and caffeinate ends by itself when Vein does, even if Vein crashes. No shell; its standard
+ * streams are the null device. Only one is ever held. start: VEIN_OK if it runs after the call
+ * (also if it already did, without a second one); VEIN_ERR if it could not launch. stop: signals
+ * it and returns; running is 0 at once, and the system reaps it a moment later; VEIN_OK also when
+ * none ran. running: 1 if the process is alive, 0 if not started, stopped or killed from outside.
+ * While it runs and the app exists, Vein's drop with an open eye in the menu bar offers "Let the
+ * Mac sleep" (stop); it goes when caffeinate ends, however it ends. Without an app (tests) there
+ * is no icon. */
+int32_t blood_vein_caffeinate_start(void);
+int32_t blood_vein_caffeinate_stop(void);
+int32_t blood_vein_caffeinate_running(void);
 
 /* Output size of seal: 1 version byte + 16 IV + padded ciphertext + 32 MAC. unseal needs at most
  * in_len bytes. Both return VEIN_OK with *out_len set, or VEIN_ERR; no plaintext fallback. */

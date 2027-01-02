@@ -372,3 +372,101 @@ test "the clipboard row shows one line of text, then the app and age" {
     assert clip_line("  first\n\tsecond   third", 64) == "first second third"
     assert clip_age(1000, 1000 - 7200) == "2h"
 }
+
+test "typing caf offers caffeinate, and Enter asks to start it, or to stop it while it runs" {
+    let s = State { apps: some_apps(), clips: history(3), now: 1000 }
+    let w = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w, mut s, .Hotkey { id: HOTKEY_ID })
+    typed(mut w, mut s, "caf")
+    assert s.selected() == .Some(.Caffeine) && s.hits.len() == 1
+    tap(mut w, mut s, .Enter)
+    assert s.caffeinate == .Some(true) && !s.open
+    assert s.launch is .None && s.copy is .None && s.reveal is .None && s.picks_dirty && !s.dirty
+    assert s.picks.recent == [CAFFEINE_PATH]
+
+    let t = State { apps: some_apps(), awake: true }
+    let w2 = ui.Scene.open<Msg>(128, W, H)
+    tap(mut w2, mut t, .Hotkey { id: HOTKEY_ID })
+    typed(mut w2, mut t, "caf")
+    assert t.selected() == .Some(.Caffeine)
+    tap(mut w2, mut t, .Enter)
+    assert t.caffeinate == .Some(false) && !t.open && t.launch is .None && t.copy is .None && t.picks_dirty
+}
+
+test "caffeinate is offered without a clipboard history, and not in clipboard mode" {
+    let s = State { apps: some_apps(), has_clips: false, open: true, query: "caffeinate" }
+    s.refresh()
+    assert s.hits == [.Caffeine]
+    let c = State { apps: some_apps(), clips: history(3), mode: .Clips, open: true, query: "caf" }
+    c.refresh()
+    assert c.hits.is_empty()
+}
+
+test "caffeinate's menu offers Toggle, and Forget once it is learned for the query, and Cmd-Enter does nothing" {
+    let s = State { apps: some_apps(), open: true, query: "caff" }
+    s.refresh()
+    assert s.acts() == [.Toggle]
+    s.picks.record("caff", CAFFEINE_PATH)
+    s.refresh()
+    assert s.acts() == [.Toggle]
+    s.picks.record("caff", CAFFEINE_PATH)
+    s.refresh()
+    assert s.acts() == [.Toggle, .Forget]
+    reveal(mut s)
+    delete(mut s)
+    assert s.open && s.reveal is .None && s.caffeinate is .None && s.selected() == .Some(.Caffeine)
+    forget(mut s)
+    assert s.selected() == .Some(.Caffeine) && s.acts() == [.Toggle] && s.picks_dirty
+    s.act = 0
+    run_act(mut s, 0)
+    assert s.caffeinate == .Some(true) && !s.open
+}
+
+test "caffeinate is among the recent rows of a blank search, ordered by recency with the history" {
+    let s = State { apps: c_apps(), clips: history(3), now: 1000 }
+    s.picks.record("", "/claude")
+    s.picks.record("", HISTORY_PATH)
+    s.picks.record("", CAFFEINE_PATH)
+    s.refresh()
+    assert s.hits == [.Caffeine, .History, .App(0)]
+    let t = State { apps: c_apps(), clips: history(3), now: 1000 }
+    t.picks.record("", "/claude")
+    t.picks.record("", CAFFEINE_PATH)
+    t.picks.record("", HISTORY_PATH)
+    t.refresh()
+    assert t.hits == [.History, .Caffeine, .App(0)]
+    t.has_clips = false
+    t.refresh()
+    assert t.hits == [.Caffeine, .App(0)]
+}
+
+test "for c, caffeinate and the history share a place: the learned one first, else the shorter name" {
+    let s = State { apps: c_apps(), open: true, query: "c" }
+    s.refresh()
+    assert s.hits == [.App(0), .Caffeine, .History, .App(1), .App(2)]
+    s.picks.record("c", HISTORY_PATH)
+    s.picks.record("c", HISTORY_PATH)
+    s.refresh()
+    assert s.hits == [.History, .App(0), .Caffeine, .App(1), .App(2)]
+    s.picks.record("c", CAFFEINE_PATH)
+    s.picks.record("c", CAFFEINE_PATH)
+    s.refresh()
+    assert s.hits == [.Caffeine, .App(0), .History, .App(1), .App(2)]
+}
+
+test "a learned app for caf goes ahead of caffeinate, and rows past the limit are cut" {
+    let apps: Vec<App> = []
+    for i in 0..10u64 { apps.push(App.new("Cafe ${i}", "/cafe${i}")) }
+    let s = State { apps: move apps, open: true, query: "caf" }
+    s.refresh()
+    assert s.hits.len() == ROWS && !s.hits.contains(.Caffeine)
+    s.picks.record("caf", CAFFEINE_PATH)
+    s.picks.record("caf", CAFFEINE_PATH)
+    s.refresh()
+    assert s.hits[0] == .Caffeine && s.hits.len() == ROWS
+    let t = State { apps: [App.new("Cafe Tool", "/cafe")], open: true, query: "caf" }
+    t.picks.record("caf", "/cafe")
+    t.picks.record("caf", "/cafe")
+    t.refresh()
+    assert t.hits == [.App(0), .Caffeine]
+}

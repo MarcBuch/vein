@@ -1,0 +1,409 @@
+/// What the panel draws: the bar, the rows, the footer and the actions menu, in both appearances.
+namespace panel
+
+/// The colours of one appearance. The panel is see-through over the window's glass. `edge`,
+/// `picked`, `hover` and `cap` are meant for blending as in CSS: pass them through `wash`.
+priv struct Look {
+    panel: ui.Color
+    edge: ui.Color
+    ink: ui.Color
+    muted: ui.Color
+    red: ui.Color
+    picked: ui.Color
+    hover: ui.Color
+    cap: ui.Color
+    stamp: ui.Color
+    stamp_ink: ui.Color
+    menu: ui.Color
+    shadow: f32
+}
+
+priv fn look_of(dark: bool) -> Look {
+    if dark {
+        Look {
+            panel: ui.Color.from_rgb(0x110D0F, 0.70), edge: ui.Color.from_rgb(0xFFFFFF, 0.13)
+            ink: ui.Color.from_rgb(0xF5F1F2, 1.0), muted: ui.Color.from_rgb(0xB3A9AC, 1.0), red: ui.Color.from_rgb(0xFF6276, 1.0)
+            picked: ui.Color.from_rgb(0xFFFFFF, 0.14), hover: ui.Color.from_rgb(0xFFFFFF, 0.06), cap: ui.Color.from_rgb(0xFFFFFF, 0.34)
+            stamp: ui.Color.from_rgb(0xEA2F49, 1.0), stamp_ink: ui.Color.from_rgb(0x0A0A0A, 1.0)
+            menu: ui.Color.from_rgb(0x2B2225, 1.0), shadow: 0.6
+        }
+    } else {
+        Look {
+            panel: ui.Color.from_rgb(0xE9E6E7, 0.74), edge: ui.Color.from_rgb(0x280A10, 0.14)
+            ink: ui.Color.from_rgb(0x1A1214, 1.0), muted: ui.Color.from_rgb(0x65585C, 1.0), red: ui.Color.from_rgb(0xAE1029, 1.0)
+            picked: ui.Color.from_rgb(0x3C101A, 0.11), hover: ui.Color.from_rgb(0x3C101A, 0.05), cap: ui.Color.from_rgb(0x280A10, 0.36)
+            stamp: ui.Color.from_rgb(0xDC1F3A, 1.0), stamp_ink: ui.Color.from_rgb(0xFFFFFF, 1.0)
+            menu: ui.Color.from_rgb(0xFFFBFC, 1.0), shadow: 0.26
+        }
+    }
+}
+
+/// A see-through colour that looks on `base` as `over` does in CSS. The window blends light, not
+/// sRGB values, so the same alpha would come out much stronger in the dark and weaker in the light.
+priv fn wash(base: ui.Color, over: ui.Color) -> ui.Color {
+    let want = ui.Color.over_srgb(base.with_alpha(1.0), over.with_alpha(1.0), over.a)
+    over.with_alpha((want.g - base.g) / (over.g - base.g))
+}
+
+priv fn inked(pt: f32, face: u8, ink: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) }
+}
+
+/// The styles a row uses, made once per frame.
+@derive(Copy)
+priv struct RowInk {
+    row: ui.StyleId
+    row_on: ui.StyleId
+    name: ui.StyleId
+    stamp: ui.StyleId
+    stamped: ui.StyleId
+    clip: ui.StyleId
+    app_kind: ui.StyleId
+    clip_kind: ui.StyleId
+    tile: ui.StyleId
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let c = look_of(s.dark)
+    let root = v.style(ui.Style {
+        bg: .Some(c.panel), radius: 26.0, corners: .Squircle
+        border_w: 1.0, border: .Some(wash(c.panel, c.edge)), clip_children: true
+    })
+    v.key(.Hotkey { id: HOTKEY_ID }, ui.Mods {}, .Summon)
+    v.key(.Hotkey { id: CLIP_HOTKEY_ID }, ui.Mods {}, .SummonClips)
+    v.key(.Escape, ui.Mods {}, .Close)
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        // First, so it lies under everything; the root clips it to the rounded panel.
+        if !s.grain.is_none() {
+            v.image("grain", ui.Size { w: W, h: MAX_H }, s.grain)
+            v.decorative()
+        }
+        v.col("body", ui.Box { h: .Fill }) { mut v =>
+            if !s.open {
+                // Loads every icon while hidden: the first read of one can take over 100 ms.
+                for i in 0..s.apps.len() {
+                    v.icon("warm${i}", s.apps[i].path, ui.Size { w: 0.0, h: 0.0 }, ui.IconSpec { kind: .Prewarm })
+                }
+            }
+            draw_bar(s, c, mut v)
+            draw_list(s, c, mut v)
+            draw_foot(s, c, mut v)
+        }
+        if s.menu { draw_menu(s, c, mut v) }
+    }
+}
+
+/// What the empty search field says.
+fn State.ask(s: State) -> str {
+    if s.mode is .Clips { "Search the clipboard" } else if s.has_clips { "Search apps and clips" } else { "Open an app" }
+}
+
+priv fn draw_bar(s: State, c: Look, mut v: ui.View<Msg>) {
+    // An empty field shows its label in the text colour, so that is the muted one then.
+    let input = v.style(ui.Style {
+        font: ui.Font { letter_spacing: -0.23, ..ui.Font.sized(23.0, ui.FACE_REGULAR) }
+        color: .Some(if s.query.is_empty() { c.muted } else { c.ink })
+        caret_ink: .Some(c.red), bg: .Some(ui.Color.clear())
+        // The caret is as high as the field without its padding.
+        pad: ui.Insets.xy(0.0, 10.0)
+    })
+    // The drop is as wide as a row's icon, so the text starts where the names do.
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: ROW_GAP, pad: ui.Insets.xy(PAD + ROW_GAP, 0.0) }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed(LINE_H), justify: .Center }) { mut v => draw_drop(mut v, "drop", false) }
+        v.field("query", s.ask(), s.query, ui.FieldSpec { h: .Fixed(48.0), style: input }) { move q => Msg.Type(move q) }
+        // The field would take these first; an on_key placed right after it goes ahead of the
+        // field. Without a clip selected, Cmd-Backspace stays the field's own delete.
+        if s.selected() is .Some(.Clip(_)) { v.on_key(.Backspace, ui.Mods { cmd: true }, .Delete) }
+        if s.can_go_back() { v.on_input() { move e => if fresh_backspace(e.kind, e.mods) { .Send(.Back) } else { .Pass } } }
+        v.on_key(.Enter, ui.Mods { cmd: true }, .Reveal)
+        v.on_key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Menu)
+        v.on_key(.Up, ui.Mods {}, .Up)
+        v.on_key(.Down, ui.Mods {}, .Down)
+        v.on_key(.Enter, ui.Mods {}, .Go)
+        v.on_key(.Escape, ui.Mods {}, .Close)
+    }
+}
+
+priv fn draw_list(s: State, c: Look, mut v: ui.View<Msg>) {
+    let picked = wash(c.panel, c.picked)
+    let row = ui.Style { radius: 13.0, hover_bg: .Some(wash(c.panel, c.hover)), pad: ui.Insets.xy(ROW_GAP, ROW_PAD) }
+    let k = RowInk {
+        row: v.style(row)
+        row_on: v.style(ui.Style { bg: .Some(picked), hover_bg: .Some(picked), ..row })
+        name: v.style(inked(16.0, ui.FACE_MEDIUM, c.ink))
+        stamp: v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0) })
+        stamped: v.style(inked(16.0, ui.FACE_BOLD, c.stamp_ink))
+        clip: v.style(inked(CLIP_PT, s.mono, c.ink))
+        app_kind: v.style(inked(13.0, s.mono, c.red))
+        clip_kind: v.style(inked(13.0, s.mono, c.muted))
+        tile: v.style(ui.Style { bg: .Some(picked), radius: 6.0 })
+    }
+    let taught = s.taught()
+    v.col("list", ui.Box { h: .Fixed(s.list_height() + PAD), pad: ui.Insets { left: PAD, right: PAD, bottom: PAD } }) { mut v =>
+        let (from, to) = s.shown()
+        for i in from..to {
+            v.row_ix(i, ui.Box { h: .Fixed(s.row_height(i)), gap: ROW_GAP, style: if i == s.sel { k.row_on } else { k.row } }) { mut v =>
+                v.on_click(.Open(i))
+                match s.hits[i] {
+                    .App(a) => draw_app(s, a, taught == .Some(.App(a)), k, c.stamp, mut v)
+                    .Clip(n) => draw_clip(s, n, i == s.sel, k, c, mut v)
+                    .Answer => draw_answer(s.answer.clone() ?? "", k, c, mut v)
+                    .History => draw_history(s, taught == .Some(.History), k, c, mut v)
+                    .Caffeine => draw_caffeine(s, taught == .Some(.Caffeine), k, c, mut v)
+                }
+            }
+        }
+        if s.hits.is_empty() { draw_none(s, c, mut v) }
+    }
+}
+
+priv fn draw_app(s: State, ix: u64, taught: bool, k: RowInk, stamp: ui.Color, mut v: ui.View<Msg>) {
+    let a: view App = s.apps[ix]
+    v.icon("icon", a.path, ui.Size { w: LINE_H, h: LINE_H }, ui.IconSpec { kind: .File, tint: .Native {} })
+    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
+        draw_name(a.name, matched(a, s.query), k, stamp, mut v)
+        if taught { draw_taught(mut v) }
+    }
+    draw_kind("App", k.app_kind, mut v)
+}
+
+/// The small drop behind the name of what was learned for the query.
+priv fn draw_taught(mut v: ui.View<Msg>) {
+    v.spacer("gap", .Fixed(ROW_GAP), .Fixed(1.0))
+    // Centred it would start at half a point and blur.
+    v.col("mark", ui.Box { w: .Hug, h: .Fixed(LINE_H), pad: ui.Insets { top: 5.0 } }) { mut v => draw_drop(mut v, "taught", true) }
+}
+
+/// The row that opens clipboard mode, marked like an app's.
+priv fn draw_history(s: State, taught: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    draw_extra(.Symbol { name: "doc.on.clipboard" }, history_app(), "Vein", s, taught, k, c, mut v)
+}
+
+/// The row that keeps the Mac awake; it says "On" while caffeinate runs.
+priv fn draw_caffeine(s: State, taught: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    draw_extra(.Awake, caffeine_app(), if s.awake { "On" } else { "Vein" }, s, taught, k, c, mut v)
+}
+
+/// A row of Vein's own: a symbol instead of an icon, and `kind` in the right column.
+priv fn draw_extra(mark: TileMark, a: App, kind: str, s: State, taught: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    draw_tile(mark, k, c, mut v)
+    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
+        draw_name(a.name, matched(a, s.query), k, c.stamp, mut v)
+        if taught { draw_taught(mut v) }
+    }
+    draw_kind(kind, k.app_kind, mut v)
+}
+
+/// A row's name with the letters in `hits` on stamps.
+priv fn draw_name(name: str, hits: Vec<Span>, k: RowInk, stamp: ui.Color, mut v: ui.View<Msg>) {
+    // The stamps need room beside the letters; a name that long is shown plain and cut.
+    let bold = ui.Font.sized(16.0, ui.FACE_BOLD)
+    let room = TEXT_W - 24.0 - 7.0 * hits.len().to_f32()
+    if v.measure_text(name, bold) > room {
+        v.text_box("name", name, .Fill, .Fixed(LINE_H), k.name)
+        return
+    }
+    let at: u64 = 0
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.from > at { v.text("a${i}", name[at..h.from], k.name) }
+        v.row("b${i}", ui.Box { w: .Hug, style: k.stamp }) { mut v =>
+            let on = name[h.from..h.to]
+            draw_stamp(v.measure_text(on, bold) + 6.0, stamp, mut v)
+            v.text("on", on, k.stamped)
+        }
+        v.spacer("c${i}", .Fixed(1.0), .Fixed(1.0))
+        at = h.to
+    }
+    if at < name.len() { v.text("rest", name[at..name.len()], k.name) }
+}
+
+/// The block behind matched letters, `w` wide: like a cut-out of paper, a little hollow at the
+/// sides and with its corners set back, in half points.
+priv fn draw_stamp(w: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let h: f32 = 19.0
+    for r in [
+        ui.Rect.new((w * 0.2).round(), 0.0, (w * 0.5).round(), h),
+        ui.Rect.new(0.5, 0.5, w - 1.0, h - 1.0),
+        ui.Rect.new(0.0, 1.0, w, 5.0),
+        ui.Rect.new(0.0, h - 6.0, w, 5.0)
+    ] {
+        let _ = v.paint_rect(ui.PaintRect { at: r, fill: ink })
+    }
+}
+
+/// What a tile shows: a symbol, or the drop of the Caffeinate row.
+priv enum TileMark { Symbol { name: str }, Awake }
+
+/// A row's icon when it has no app's: a mark on a tile, as large as an app icon looks. Those
+/// have a margin inside their 28 points.
+priv fn draw_tile(mark: TileMark, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    v.row("icon", ui.Box { w: .Fixed(LINE_H), h: .Fixed(LINE_H), align: .Center, justify: .Center }) { mut v =>
+        v.row("tile", ui.Box { w: .Fixed(23.0), h: .Fixed(23.0), align: .Center, justify: .Center, style: k.tile }) { mut v =>
+            match mark {
+                .Symbol { name } => v.icon("mark", name, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 12.0, tint: .Color { color: c.muted } })
+                // Centred in the tile and the line, the drop would start at y 5.5: the box is one
+                // point higher than the drop, so that it starts at 5 and every dot is on a point.
+                .Awake => draw_awake_drop(mut v, "mark", c.muted, 1.0)
+            }
+        }
+    }
+}
+
+/// The answer row: the result in the names' style, and what kind of row it is.
+priv fn draw_answer(text: str, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    draw_tile(.Symbol { name: "equal" }, k, c, mut v)
+    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
+        v.text_box("name", text, .Fill, .Fixed(LINE_H), k.name)
+    }
+    draw_kind("Answer", k.app_kind, mut v)
+}
+
+priv fn draw_clip(s: State, ix: u64, selected: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
+    let clip: view Clip = s.clips.items[ix]
+    if app_named(s.apps, clip.app) is .Some(a) {
+        v.icon("icon", s.apps[a].path, ui.Size { w: LINE_H, h: LINE_H }, ui.IconSpec { kind: .File, tint: .Native {} })
+    } else {
+        draw_tile(.Symbol { name: "doc.on.clipboard" }, k, c, mut v)
+    }
+    v.col("text", ui.Box { w: .Fixed(TEXT_W), pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
+        if selected {
+            let lines = s.clip_text(ix)
+            for i in 0..lines.len() { draw_line("l${i}", lines[i], k.clip, mut v) }
+        } else {
+            draw_line("l", ui.tokens.fit(clip_line(clip.text, CLIP_COLS + 1), CLIP_COLS, .Right), k.clip, mut v)
+        }
+    }
+    draw_kind("Clip ${clip_age(s.now, clip.at)}", k.clip_kind, mut v)
+}
+
+/// One line of clip text, cut if its letters are wider than usual.
+priv fn draw_line(key: str, text: str, style: ui.StyleId, mut v: ui.View<Msg>) {
+    v.row("${key}r", ui.Box { h: .Fixed(CLIP_LINE_H), align: .Center }) { mut v =>
+        v.text_box(key, text, .Fill, .Fixed(18.0), style)
+    }
+}
+
+priv fn draw_kind(text: str, style: ui.StyleId, mut v: ui.View<Msg>) {
+    v.row("kind", ui.Box { w: .Fixed(KIND_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
+        v.text("kind", text, style)
+    }
+}
+
+/// The list without rows: nothing matches, nothing was copied yet, or no app was opened yet.
+priv fn draw_none(s: State, c: Look, mut v: ui.View<Msg>) {
+    let quiet = v.style(inked(16.0, ui.FACE_REGULAR, c.muted))
+    v.col("none", ui.Box { h: .Fixed(LIST_H - PAD), gap: 18.0, align: .Center, justify: .Center }) { mut v =>
+        if s.no_history() {
+            v.text("none", "Nothing copied yet", quiet)
+        } else if s.calc_query() {
+            v.text("none", "Type a calculation, like =12*4", quiet)
+        } else if !s.blank_query() {
+            draw_ascii_drop(mut v, "drop", s.tick, s.dark, s.mono_bold)
+            v.text("none", "Nothing matches", quiet)
+        }
+    }
+}
+
+/// A keycap, on the panel or on the menu.
+priv fn draw_cap(key: str, text: str, face: u8, c: Look, base: ui.Color, mut v: ui.View<Msg>) {
+    let box = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(wash(base, c.cap)) })
+    let ink = v.style(inked(13.0, face, c.ink))
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: box }) { mut v =>
+        v.text("cap", text, ink)
+    }
+}
+
+priv fn draw_foot(s: State, c: Look, mut v: ui.View<Msg>) {
+    let line = v.style(ui.Style { bg: .Some(wash(c.panel, c.edge)) })
+    let button = v.style(ui.Style { radius: 11.0, hover_bg: .Some(wash(c.panel, c.hover)), pad: ui.Insets.xy(10.0, 0.0) })
+    let ink = v.style(inked(14.0, ui.FACE_REGULAR, c.ink))
+    v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
+    v.row("foot", ui.Box { h: .Fixed(FOOT_H - 1.0), gap: 4.0, align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let .Some(row) = s.selected() else { return }
+        v.row("go", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 8.0, align: .Center, style: button }) { mut v =>
+            v.on_click(.Open(s.sel))
+            v.text("verb", s.verb(row), ink)
+            draw_cap("k", "↩", ui.FACE_REGULAR, c, c.panel, mut v)
+        }
+        v.row("more", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 5.0, align: .Center, style: button }) { mut v =>
+            v.on_click(.Menu)
+            v.text("verb", "Actions", ink)
+            v.spacer("gap", .Fixed(0.0), .Fixed(1.0))
+            draw_cap("k1", "⌘", s.mono, c, c.panel, mut v)
+            draw_cap("k2", "K", s.mono, c, c.panel, mut v)
+        }
+    }
+}
+
+/// The actions for the selected row, above the footer. The field keeps the keyboard; a click
+/// anywhere else closes the menu.
+priv fn draw_menu(s: State, c: Look, mut v: ui.View<Msg>) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    let box = v.style(ui.Style {
+        overlay: true, blocks_input: false, bg: .Some(c.menu), radius: 18.0
+        border_w: 1.0, border: .Some(wash(c.menu, c.edge)), pad: ui.Insets.all(7.0)
+        shadow_blur: 30.0, shadow_dy: 18.0, shadow_alpha: c.shadow
+    })
+    let title = v.style(inked(13.0, ui.FACE_REGULAR, c.muted))
+    let plain = v.style(inked(15.0, ui.FACE_REGULAR, c.ink))
+    let red = v.style(inked(15.0, ui.FACE_REGULAR, c.red))
+    let picked = wash(c.menu, c.picked)
+    let item = v.style(ui.Style { radius: 11.0, hover_bg: .Some(wash(c.menu, c.hover)) })
+    let item_on = v.style(ui.Style { radius: 11.0, bg: .Some(picked), hover_bg: .Some(picked) })
+    v.stack("over", ui.Box { h: .Fill, style: over }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill })
+        v.on_click(.Menu)
+        v.decorative()
+        v.col("place", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 12.0, bottom: 60.0 } }) { mut v =>
+            v.col("menu", ui.Box { w: .Fixed(316.0), style: box }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed(30.0), pad: ui.Insets.xy(11.0, 0.0), align: .Center }) { mut v =>
+                    v.text_box("title", s.menu_title(), .Fill, .Fixed(18.0), title)
+                }
+                let acts = s.acts()
+                for i in 0..acts.len() {
+                    let act = acts[i]
+                    v.row_ix(i, ui.Box { h: .Fixed(44.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: if i == s.act { item_on } else { item } }) { mut v =>
+                        v.on_click(.Pick(i))
+                        let danger = act is .Forget || act is .Delete
+                        v.text_box("what", s.act_text(act), .Fill, .Fixed(20.0), if danger { red } else { plain })
+                        if act is .Reveal || act is .Delete { draw_cap("cmd", "⌘", s.mono, c, c.menu, mut v) }
+                        if act is .Delete { draw_cap("key", "⌫", s.mono, c, c.menu, mut v) }
+                        if act is .Open || act is .Toggle || act is .Copy || act is .Reveal { draw_cap("key", "↩", ui.FACE_REGULAR, c, c.menu, mut v) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn State.menu_title(s: State) -> str {
+    match s.selected() {
+        .Some(.App(i)) => s.apps[i].name.clone()
+        .Some(.Clip(i)) => if s.clips.items[i].app.is_empty() { "Clip" } else { "Clip from ${s.clips.items[i].app}" }
+        .Some(.Answer) => "Answer"
+        .Some(.History) => HISTORY.clone()
+        .Some(.Caffeine) => CAFFEINE.clone()
+        .None => ""
+    }
+}
+
+/// The footer's word for what Enter does on `row`.
+priv fn State.verb(s: State, row: Row) -> str {
+    match row {
+        .App(_) | .History => "Open"
+        .Caffeine => if s.awake { "Stop" } else { "Start" }
+        .Clip(_) | .Answer => "Copy"
+    }
+}
+
+priv fn State.act_text(s: State, act: Act) -> str {
+    match act {
+        .Open => "Open"
+        .Reveal => "Show in Finder"
+        .Toggle => if s.awake { "Let the Mac sleep" } else { "Keep the Mac awake" }
+        .Forget => "Forget the pick for “${s.query.trim()}”"
+        .Copy => "Put on the clipboard"
+        .Delete => "Delete"
+    }
+}

@@ -1,5 +1,5 @@
 /// Native macOS bridge: clipboard, frontmost app, app launching, Finder,
-/// appearance, bundled files, App Nap, and sealed files.
+/// appearance, bundled files, App Nap, caffeinate, and sealed files.
 /// Thin safe wrappers over `native/vein_mac.m` (ARC); the C layer never truncates, never returns
 /// memory the caller must free, and fails closed.
 ///
@@ -28,6 +28,9 @@ pub extern service NativeSys {
     fn reduce_motion() -> i32 = "blood_vein_reduce_motion"
     fn resource(name: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_resource"
     fn stay_ready() = "blood_vein_stay_ready"
+    fn caffeinate_start() -> i32 = "blood_vein_caffeinate_start"
+    fn caffeinate_stop() -> i32 = "blood_vein_caffeinate_stop"
+    fn caffeinate_running() -> i32 = "blood_vein_caffeinate_running"
     fn seal(key: [u8], input: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_seal"
     fn unseal(key: [u8], input: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_vein_unseal"
 }
@@ -160,6 +163,20 @@ pub fn resource(name: str) -> Option<str> needs { NativeSys } {
 
 /// Opts the process out of App Nap for its whole lifetime (system sleep stays allowed).
 pub fn stay_ready() needs { NativeSys } { NativeSys.stay_ready() }
+
+// ---- keeping the Mac awake ----
+
+/// Starts `/usr/bin/caffeinate -di -w <Vein's pid>` (no shell), which keeps the display and the system
+/// awake and ends by itself when Vein ends. True if it runs afterwards, also if it already did (no
+/// second one is started); false if it could not be launched.
+pub fn caffeinate_start() -> bool needs { NativeSys } { NativeSys.caffeinate_start() == OK }
+
+/// Ends it; it no longer counts as running at once, and the system reaps it a moment later. Does
+/// nothing if it isn't running. The menu bar icon follows start, stop and a kill from outside.
+pub fn caffeinate_stop() needs { NativeSys } { let _ = NativeSys.caffeinate_stop() }
+
+/// Whether it runs now; false as well if it was killed from outside.
+pub fn caffeinated() -> bool needs { NativeSys } { NativeSys.caffeinate_running() == 1i32 }
 
 // ---- sealed files ----
 

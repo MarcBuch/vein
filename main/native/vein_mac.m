@@ -8,6 +8,7 @@
 #import <Security/Security.h>
 #import <CommonCrypto/CommonCrypto.h>
 #include <pthread.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -255,6 +256,168 @@ void blood_vein_stay_ready(void) {
                               reason:@"Vein hotkey responsiveness"];
     });
     (void)token;
+}
+
+/* ---- caffeinate ---- */
+
+static pthread_mutex_t g_awake_mu = PTHREAD_MUTEX_INITIALIZER;
+static NSTask *g_awake = nil;
+
+/* The held task, or nil: also clears it if it has ended, so a process killed from outside is
+ * noticed. Call with g_awake_mu held. */
+static NSTask *live_awake(void) {
+    if (g_awake != nil && !g_awake.isRunning) g_awake = nil;
+    return g_awake;
+}
+
+/* The menu bar icon, only while caffeinate runs. Main thread only. */
+@interface VeinAwakeTarget : NSObject
+- (void)letSleep:(id)sender;
+@end
+
+@implementation VeinAwakeTarget
+- (void)letSleep:(id)sender {
+    (void)sender;
+    blood_vein_caffeinate_stop();
+}
+@end
+
+static NSStatusItem *g_awake_icon = nil;
+static VeinAwakeTarget *g_awake_target = nil;
+
+/* The menu bar picture: Vein's drop, 12 by 17 dots with one dot one point, with an open eye cut out
+ * of its belly. The drop is Vein, the open eye is awake. One rect is filled per run of dots, so no
+ * seams show, and it is a template image, so macOS colours it for light and dark menu bars.
+ * panel/drop.blood draws the same rows on the Caffeinate row (AWAKE_ROWS there). This file cannot
+ * read panel/, so main/awake_icon_tests.blood checks the two match: change both. */
+static const char *const AWAKE_ROWS[17] = {
+    ".....##.....",
+    ".....##.....",
+    "....####....",
+    "...######...",
+    "...######...",
+    "..########..",
+    "..########..",
+    ".##########.",
+    "############",
+    "###......###",
+    "##...##...##",
+    "##...##...##",
+    "###......###",
+    "############",
+    ".##########.",
+    "..########..",
+    "....####....",
+};
+
+static NSImage *awake_icon_image(void) {
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(12, 17) flipped:YES
+                           drawingHandler:^BOOL(NSRect dst) {
+        (void)dst;
+        [[NSGraphicsContext currentContext] setShouldAntialias:NO];
+        [[NSColor blackColor] setFill];
+        for (int y = 0; y < 17; y++) {
+            int x = 0;
+            while (x < 12) {
+                if (AWAKE_ROWS[y][x] != '#') { x++; continue; }
+                int x0 = x;
+                while (x < 12 && AWAKE_ROWS[y][x] == '#') x++;
+                NSRectFill(NSMakeRect(x0, y, x - x0, 1));
+            }
+        }
+        return YES;
+    }];
+    img.template = YES;
+    return img;
+}
+
+static NSStatusItem *make_awake_icon(void) {
+    NSStatusItem *item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
+    NSString *tip = @"Vein keeps the Mac awake";
+    NSImage *img = awake_icon_image();
+    img.accessibilityDescription = tip;
+    item.button.image = img;
+    item.button.toolTip = tip;
+    if (g_awake_target == nil) g_awake_target = [[VeinAwakeTarget alloc] init];
+    NSMenu *menu = [[NSMenu alloc] init];
+    menu.autoenablesItems = NO;
+    NSMenuItem *title = [menu addItemWithTitle:@"Caffeinate is on" action:nil keyEquivalent:@""];
+    title.enabled = NO;
+    NSMenuItem *off = [menu addItemWithTitle:@"Let the Mac sleep"
+                                      action:@selector(letSleep:) keyEquivalent:@""];
+    off.target = g_awake_target;
+    item.menu = menu;
+    return item;
+}
+
+/* Makes the icon match the state: added if caffeinate runs and there is none, removed if not.
+ * Safe from any thread and to repeat; does nothing without an app (tests, command line). The
+ * state is read when it runs, so the end of an old task never removes the icon of a newer one. */
+static void sync_awake_icon(void) {
+    if (NSApp == nil) return;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ sync_awake_icon(); });
+        return;
+    }
+    pthread_mutex_lock(&g_awake_mu);
+    BOOL on = live_awake() != nil;
+    pthread_mutex_unlock(&g_awake_mu);
+    if (on && g_awake_icon == nil) {
+        g_awake_icon = make_awake_icon();
+    } else if (!on && g_awake_icon != nil) {
+        [[NSStatusBar systemStatusBar] removeStatusItem:g_awake_icon];
+        g_awake_icon = nil;
+    }
+}
+
+int32_t blood_vein_caffeinate_start(void) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_awake_mu);
+        int32_t rc = VEIN_OK;
+        if (live_awake() == nil) {
+            NSTask *task = [[NSTask alloc] init];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/caffeinate"];
+            task.arguments = @[@"-di", @"-w", [NSString stringWithFormat:@"%d", (int)getpid()]];
+            NSFileHandle *null = [NSFileHandle fileHandleWithNullDevice];
+            task.standardInput = null;
+            task.standardOutput = null;
+            task.standardError = null;
+            task.terminationHandler = ^(NSTask *ended) {
+                (void)ended;
+                sync_awake_icon();
+            };
+            NSError *err = nil;
+            if ([task launchAndReturnError:&err]) {
+                g_awake = task;
+            } else {
+                rc = VEIN_ERR;
+            }
+        }
+        pthread_mutex_unlock(&g_awake_mu);
+        sync_awake_icon();
+        return rc;
+    }
+}
+
+int32_t blood_vein_caffeinate_stop(void) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_awake_mu);
+        NSTask *task = live_awake();
+        g_awake = nil;
+        pthread_mutex_unlock(&g_awake_mu);
+        if (task != nil) [task terminate];
+        sync_awake_icon();
+        return VEIN_OK;
+    }
+}
+
+int32_t blood_vein_caffeinate_running(void) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_awake_mu);
+        int32_t on = live_awake() != nil ? 1 : 0;
+        pthread_mutex_unlock(&g_awake_mu);
+        return on;
+    }
 }
 
 /* ---- sealed files: v1 | IV(16) | AES-256-CBC(PKCS7) | HMAC-SHA256(v1|IV|ct) ---- */

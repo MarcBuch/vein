@@ -94,6 +94,51 @@ pub fn draw_drop(mut v: ui.View<Msg>, key: str, small: bool) {
     }
 }
 
+/// The menu bar picture of Caffeinate: the drop, 12 by 17 dots, with an open eye cut out of its
+/// belly. `#` is a dot. The menu bar icon in main/native/vein_mac.m (`AWAKE_ROWS`) has its own copy
+/// of these rows, as native code cannot read panel/; a test in main/ checks that they match, so
+/// change both.
+pub const AWAKE_ROWS: [str; 17] = [
+    ".....##.....",
+    ".....##.....",
+    "....####....",
+    "...######...",
+    "...######...",
+    "..########..",
+    "..########..",
+    ".##########.",
+    "############",
+    "###......###",
+    "##...##...##",
+    "##...##...##",
+    "###......###",
+    "############",
+    ".##########.",
+    "..########..",
+    "....####...."
+]
+
+/// The awake drop in one colour, 12 by 17 points, `rise` points down from the top of its 17 plus
+/// `rise` high box. One rect is painted per run of dots, and one dot is one point, so give it
+/// whole points to stand on. It is decoration, as the symbols on the tiles are.
+pub fn draw_awake_drop(mut v: ui.View<Msg>, key: str, color: ui.Color, rise: f32) {
+    v.stack(key, ui.Box { w: .Fixed(12.0), h: .Fixed(17.0 + rise) }) { mut v =>
+        for y in 0..AWAKE_ROWS.len() {
+            let row = AWAKE_ROWS[y]
+            let x: u64 = 0
+            while x < row.len() {
+                if row.byte(x) != '#' {
+                    x += 1
+                    continue
+                }
+                let from = x
+                while x < row.len() && row.byte(x) == '#' { x += 1 }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(from.to_f32(), y.to_f32() + rise, (x - from).to_f32(), 1.0), fill: color })
+            }
+        }
+    }
+}
+
 pub const ASCII_COLS: u64 = 22
 pub const ASCII_ROWS: u64 = 19
 /// Ticks in one turn of the light; the drop beats twice in it.

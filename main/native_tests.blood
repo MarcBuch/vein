@@ -1,5 +1,6 @@
 // Tests use private, uniquely named pasteboards and explicit keys only: never the general
-// clipboard, the login keychain, app launching, or a Finder window.
+// clipboard, the login keychain, app launching, or a Finder window. The one exception is the
+// caffeinate test, which starts the real /usr/bin/caffeinate for a few milliseconds.
 namespace vein
 
 priv fn board(tag: str) -> str { "vein.test.${tag}.${std.perf.now_ns()}" }
@@ -185,5 +186,18 @@ test "the app in front has the name Vein lists it under" {
         assert listed_name("/Applications/Zoom 5.0.app", "zoom") == "Zoom 5.0"
         assert listed_name("/usr/local/bin/tool", "tool shown") == "tool shown"
         assert listed_name("", "shown") == "shown" && listed_name("", "") == ""
+    }
+}
+
+test "caffeinate starts once, is running, and is stopped and not running at once" {
+    provide { NativeSys } {
+        defer caffeinate_stop()
+        assert !caffeinated()
+        assert caffeinate_start() && caffeinated()
+        assert caffeinate_start() && caffeinated()
+        caffeinate_stop()
+        assert !caffeinated()
+        caffeinate_stop()
+        assert !caffeinated()
     }
 }

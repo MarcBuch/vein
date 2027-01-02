@@ -1,0 +1,24 @@
+// The menu bar icon is drawn by native code, which cannot read panel/, so its rows are a copy of
+// panel.AWAKE_ROWS. This keeps the two the same.
+namespace vein
+
+test "the menu bar icon's rows are the panel's: change both or neither" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("main/native/vein_mac.m")?
+        let start = text.find("AWAKE_ROWS[17] = {") catch { std.NotFound => 0 }
+        assert start > 0
+        let native: Vec<str> = []
+        let n: u64 = 0
+        for line in text[start..text.len()].lines() {
+            let t = line.trim()
+            if t.starts_with("};") { break }
+            if !t.starts_with("\"") { continue }
+            native.push(t[1..13].clone())
+            n += 1
+        }
+        assert n == 17
+        for y in 0..17 {
+            assert native[y] == panel.AWAKE_ROWS[y]
+        }
+    }
+}

@@ -1,5 +1,5 @@
-/// The panel: its state, what it draws, and what each key does. No system access, so tests can
-/// drive all of it.
+/// The panel: its state and what each key does; `draw.blood` has what it draws. No system access,
+/// so tests can drive all of it.
 namespace panel
 
 pub const W: f32 = 740.0
@@ -18,6 +18,12 @@ const HISTORY: str = "Clipboard history"
 const HISTORY_PATH: str = "clipboard-history"
 /// From this many letters of its name on, only an app learned for them goes ahead of it.
 const HISTORY_SURE: u64 = 4
+/// The row that keeps the Mac awake. It ranks and is learned like an app; `CAFFEINE_PATH` stands
+/// for it in `picks`.
+const CAFFEINE: str = "Caffeinate"
+const CAFFEINE_PATH: str = "caffeinate"
+/// From this many letters of its name on, only an app learned for them goes ahead of it.
+const CAFFEINE_SURE: u64 = 4
 const BAR_H: f32 = 68.0
 const FOOT_H: f32 = 54.0
 /// Eight rows.
@@ -42,14 +48,14 @@ const CLIP_COLS: u64 = 64
 @derive(Eq, Copy)
 pub enum Mode { Apps, Clips }
 
-/// One row: an index into `apps` or into `clips.items`, the answer to a calculation, or
-/// the way into clipboard mode.
+/// One row: an index into `apps` or into `clips.items`, the answer to a calculation, the way
+/// into clipboard mode, or the switch for keeping the Mac awake.
 @derive(Eq, Copy)
-pub enum Row { App(u64), Clip(u64), Answer, History }
+pub enum Row { App(u64), Clip(u64), Answer, History, Caffeine }
 
 /// What the actions menu offers for a row.
 @derive(Eq, Copy)
-pub enum Act { Open, Reveal, Forget, Copy, Delete }
+pub enum Act { Open, Reveal, Toggle, Forget, Copy, Delete }
 
 /// `Close` closes the menu if it is open, otherwise the panel. `Pick(i)` runs the menu's `i`th action.
 /// `Back` leaves clipboard mode for app mode.
@@ -61,7 +67,7 @@ pub struct State {
     pub picks: Picks = Picks {}
     pub mode: Mode = .Apps
     pub query: str = ""
-    /// Matches, best first: an answer, apps (and the way to the history among them) and then
+    /// Matches, best first: an answer, apps (and the way to the history and the caffeinate row among them) and then
     /// clips in app mode; only clips in clipboard mode.
     pub hits: Vec<Row> = []
     /// Index into `hits`.
@@ -80,6 +86,11 @@ pub struct State {
     pub clips: Clips = Clips {}
     /// Unix seconds, kept up to date by the main loop; ages are shown against it.
     pub now: i64 = 0
+    /// True to start caffeinate, false to stop it, set by `on` and taken by the main loop. It is the
+    /// state the row asked for, so a stale `awake` can't turn it the other way.
+    pub caffeinate: Option<bool> = .None
+    /// Caffeinate is running, set by the main loop.
+    pub awake: bool = false
     /// The text to put on the clipboard, set by `on` and taken by the main loop.
     pub copy: Option<str> = .None
     /// The history changed and isn't saved yet; the main loop saves it and clears this.
@@ -123,23 +134,65 @@ priv fn State.find(s: State) -> Vec<Row> {
     out
 }
 
-/// The apps for the query, at most `limit`, with the way to the history where it ranks. It is only
-/// offered if there is a history in this run.
+/// A row that is not an app but ranks among them: `at` is its place among the apps alone.
+@derive(Copy)
+priv struct Extra { row: Row, at: u64 }
+
+/// The apps for the query, at most `limit`, with the way to the history (only if there is a history
+/// in this run) and the caffeinate row where they rank.
 priv fn State.find_named(s: State, limit: u64) -> Vec<Row> {
     let apps = search(s.apps, s.picks, s.query, limit)
     let out: Vec<Row> = []
     for i in apps { out.push(.App(i)) }
-    if !s.has_clips { return out }
-    if place_in(apps, s.apps, history_app(), s.picks, s.query, HISTORY_SURE) is .Some(at) {
-        out.insert(at, .History) catch { std.NotFound => out.push(.History) }
-        out.truncate(limit)
+    let extras: Vec<Extra> = []
+    if s.has_clips {
+        if place_in(apps, s.apps, history_app(), s.picks, s.query, HISTORY_SURE) is .Some(at) {
+            extras.push(Extra { row: .History, at })
+        }
     }
+    if place_in(apps, s.apps, caffeine_app(), s.picks, s.query, CAFFEINE_SURE) is .Some(at) {
+        extras.push(Extra { row: .Caffeine, at })
+    }
+    if extras.len() == 2 && s.extra_before(extras[1], extras[0]) {
+        let first = extras[0]
+        extras[0] = extras[1]
+        extras[1] = first
+    }
+    // Each one goes in after the extras ahead of it.
+    for k in 0..extras.len() {
+        out.insert(extras[k].at + k, extras[k].row) catch { std.NotFound => out.push(extras[k].row) }
+    }
+    out.truncate(limit)
     out
+}
+
+/// Whether `a` goes ahead of `b`: the lower place among the apps; at the same place the one learned
+/// for the query, for a blank query the more recent, otherwise the shorter name.
+priv fn State.extra_before(s: State, a: Extra, b: Extra) -> bool {
+    if a.at != b.at { return a.at < b.at }
+    let pa = s.extra_app(a.row)
+    let pb = s.extra_app(b.row)
+    let q = normal(s.query)
+    if q.is_empty() { return s.recency(pa.path) < s.recency(pb.path) }
+    let learned = s.picks.learned(q) ?? ""
+    if pa.path == learned { return true }
+    if pb.path == learned { return false }
+    pa.lower.len() <= pb.lower.len()
+}
+
+priv fn State.extra_app(s: State, row: Row) -> App { if row is .History { history_app() } else { caffeine_app() } }
+
+/// How far down `picks.recent` a path is; not in it is last.
+priv fn State.recency(s: State, path: str) -> u64 {
+    for i in 0..s.picks.recent.len() { if s.picks.recent[i] == path { return i } }
+    s.picks.recent.len()
 }
 
 priv fn history_app() -> App { App.new(HISTORY, HISTORY_PATH) }
 
-priv fn State.blank_query(s: State) -> bool { normal(s.query).is_empty() }
+priv fn caffeine_app() -> App { App.new(CAFFEINE, CAFFEINE_PATH) }
+
+fn State.blank_query(s: State) -> bool { normal(s.query).is_empty() }
 
 pub fn State.refresh(mut s: State) {
     s.answer = if s.mode is .Apps { answer(s.query) } else { .None }
@@ -155,7 +208,7 @@ fn State.selected_key(s: State) -> (str, str) {
     match s.selected() {
         .Some(.App(a)) => (s.apps[a].path.clone(), "")
         .Some(.Clip(c)) => ("", s.clips.items[c].text.clone())
-        .Some(.Answer) | .Some(.History) => ("", "")
+        .Some(.Answer) | .Some(.History) | .Some(.Caffeine) => ("", "")
         .None => ("", "")
     }
 }
@@ -209,22 +262,23 @@ pub fn State.beating(s: State) -> bool {
 }
 
 /// Clipboard mode with nothing to search: it says so instead of "Nothing matches".
-priv fn State.no_history(s: State) -> bool { s.mode is .Clips && s.clips.items.is_empty() }
+fn State.no_history(s: State) -> bool { s.mode is .Clips && s.clips.items.is_empty() }
 
 /// A calculation was started with `=` in app mode: with no rows it says what to type instead.
-priv fn State.calc_query(s: State) -> bool { s.mode is .Apps && s.query.trim().starts_with("=") }
+fn State.calc_query(s: State) -> bool { s.mode is .Apps && s.query.trim().starts_with("=") }
 
 /// The first app row: row 0, or row 1 under an answer. Answer always stays at row 0.
 priv fn State.first_app(s: State) -> u64 { if s.answer is .Some(_) { 1 } else { 0 } }
 
-/// What was learned for exactly the current query, an app or the way to the history, if it is the
+/// What was learned for exactly the current query, an app or one of the extra rows, if it is the
 /// first app row.
-priv fn State.taught(s: State) -> Option<Row> {
+fn State.taught(s: State) -> Option<Row> {
     let .Some(row) = s.hits.get_cloned(s.first_app()) else { return .None }
     let .Some(path) = s.picks.learned(normal(s.query)) else { return .None }
     let own = match row {
         .App(i) => s.apps[i].path.clone()
         .History => HISTORY_PATH.clone()
+        .Caffeine => CAFFEINE_PATH.clone()
         .Clip(_) | .Answer => return .None
     }
     if own == path { .Some(row) } else { .None }
@@ -237,12 +291,13 @@ pub fn State.acts(s: State) -> Vec<Act> {
         .Some(.Clip(_)) => [.Copy, .Delete]
         .Some(.Answer) => [.Copy]
         .Some(.History) => if s.taught() == .Some(.History) { [.Open, .Forget] } else { [.Open] }
+        .Some(.Caffeine) => if s.taught() == .Some(.Caffeine) { [.Toggle, .Forget] } else { [.Toggle] }
         .None => []
     }
 }
 
 /// The selected clip's text as the lines it shows.
-priv fn State.clip_text(s: State, clip: u64) -> Vec<str> { clip_lines(s.clips.items[clip].text, CLIP_COLS, CLIP_LINES) }
+fn State.clip_text(s: State, clip: u64) -> Vec<str> { clip_lines(s.clips.items[clip].text, CLIP_COLS, CLIP_LINES) }
 
 fn State.row_height(s: State, row: u64) -> f32 {
     let one = LINE_H + 2.0 * ROW_PAD
@@ -252,9 +307,9 @@ fn State.row_height(s: State, row: u64) -> f32 {
 }
 
 /// The rows on screen: from the first index up to, not including, the second.
-priv fn State.shown(s: State) -> (u64, u64) { (s.top, std.num.min(s.top + ROWS, s.hits.len())) }
+fn State.shown(s: State) -> (u64, u64) { (s.top, std.num.min(s.top + ROWS, s.hits.len())) }
 
-priv fn State.list_height(s: State) -> f32 {
+fn State.list_height(s: State) -> f32 {
     let (from, to) = s.shown()
     let h: f32 = 0.0
     for i in from..to { h += s.row_height(i) }
@@ -287,6 +342,11 @@ priv fn choose(mut s: State, row: u64) {
     }
     s.open = false
     match s.hits[row] {
+        .Caffeine => {
+            s.picks.record(normal(s.query), CAFFEINE_PATH)
+            s.picks_dirty = true
+            s.caffeinate = .Some(!s.awake)
+        }
         .App(i) => {
             let path = s.apps[i].path.clone()
             s.picks.record(normal(s.query), path)
@@ -325,7 +385,7 @@ priv fn reveal(mut s: State) {
     s.open = false
 }
 
-/// Unlearns the current query. Its app, or the way to the history, stays selected where it now ranks, or in the last app row
+/// Unlearns the current query. Its app, or an extra row, stays selected where it now ranks, or in the last app row
 /// if it ranks below those shown.
 priv fn forget(mut s: State) {
     let .Some(row) = s.selected() else { return }
@@ -335,7 +395,7 @@ priv fn forget(mut s: State) {
     let apps: u64 = 0
     for i in 0..s.hits.len() {
         if s.hits[i] == row { s.sel = i; return }
-        if s.hits[i] is .App(_) || s.hits[i] is .History { apps += 1 }
+        if s.hits[i] is .App(_) || s.hits[i] is .History || s.hits[i] is .Caffeine { apps += 1 }
     }
     let first = s.first_app()
     if apps > 0 { s.hits[first + apps - 1] = row; s.sel = first + apps - 1; return }
@@ -349,7 +409,7 @@ priv fn forget(mut s: State) {
 priv fn run_act(mut s: State, ix: u64) {
     let .Some(act) = s.acts().get_cloned(ix) else { return }
     match act {
-        .Open | .Copy => { let row = s.sel; choose(mut s, row) }
+        .Open | .Copy | .Toggle => { let row = s.sel; choose(mut s, row) }
         .Reveal => reveal(mut s)
         .Forget => forget(mut s)
         .Delete => delete(mut s)
@@ -365,7 +425,7 @@ priv fn summon(mut s: State, mode: Mode) {
 }
 
 /// Backspace has nothing to delete in clipboard mode, so it goes back to app mode.
-priv fn State.can_go_back(s: State) -> bool { s.mode is .Clips && s.query.is_empty() && !s.menu }
+fn State.can_go_back(s: State) -> bool { s.mode is .Clips && s.query.is_empty() && !s.menu }
 
 /// Not a held key's repeats: holding Backspace to clear the text must not go on to leave the mode.
 priv fn fresh_backspace(kind: ui.InputKind, mods: ui.Mods) -> bool {
@@ -420,381 +480,4 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Pick(ix) => { run_act(mut s, ix); if s.open { cmds.focus(field_id()) } }
     }
     move cmds
-}
-
-/// The colours of one appearance. The panel is see-through over the window's glass. `edge`,
-/// `picked`, `hover` and `cap` are meant for blending as in CSS: pass them through `wash`.
-priv struct Look {
-    panel: ui.Color
-    edge: ui.Color
-    ink: ui.Color
-    muted: ui.Color
-    red: ui.Color
-    picked: ui.Color
-    hover: ui.Color
-    cap: ui.Color
-    stamp: ui.Color
-    stamp_ink: ui.Color
-    menu: ui.Color
-    shadow: f32
-}
-
-priv fn look_of(dark: bool) -> Look {
-    if dark {
-        Look {
-            panel: ui.Color.from_rgb(0x110D0F, 0.70), edge: ui.Color.from_rgb(0xFFFFFF, 0.13)
-            ink: ui.Color.from_rgb(0xF5F1F2, 1.0), muted: ui.Color.from_rgb(0xB3A9AC, 1.0), red: ui.Color.from_rgb(0xFF6276, 1.0)
-            picked: ui.Color.from_rgb(0xFFFFFF, 0.14), hover: ui.Color.from_rgb(0xFFFFFF, 0.06), cap: ui.Color.from_rgb(0xFFFFFF, 0.34)
-            stamp: ui.Color.from_rgb(0xEA2F49, 1.0), stamp_ink: ui.Color.from_rgb(0x0A0A0A, 1.0)
-            menu: ui.Color.from_rgb(0x2B2225, 1.0), shadow: 0.6
-        }
-    } else {
-        Look {
-            panel: ui.Color.from_rgb(0xE9E6E7, 0.74), edge: ui.Color.from_rgb(0x280A10, 0.14)
-            ink: ui.Color.from_rgb(0x1A1214, 1.0), muted: ui.Color.from_rgb(0x65585C, 1.0), red: ui.Color.from_rgb(0xAE1029, 1.0)
-            picked: ui.Color.from_rgb(0x3C101A, 0.11), hover: ui.Color.from_rgb(0x3C101A, 0.05), cap: ui.Color.from_rgb(0x280A10, 0.36)
-            stamp: ui.Color.from_rgb(0xDC1F3A, 1.0), stamp_ink: ui.Color.from_rgb(0xFFFFFF, 1.0)
-            menu: ui.Color.from_rgb(0xFFFBFC, 1.0), shadow: 0.26
-        }
-    }
-}
-
-/// A see-through colour that looks on `base` as `over` does in CSS. The window blends light, not
-/// sRGB values, so the same alpha would come out much stronger in the dark and weaker in the light.
-priv fn wash(base: ui.Color, over: ui.Color) -> ui.Color {
-    let want = ui.Color.over_srgb(base.with_alpha(1.0), over.with_alpha(1.0), over.a)
-    over.with_alpha((want.g - base.g) / (over.g - base.g))
-}
-
-priv fn inked(pt: f32, face: u8, ink: ui.Color) -> ui.Style {
-    ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) }
-}
-
-/// The styles a row uses, made once per frame.
-@derive(Copy)
-priv struct RowInk {
-    row: ui.StyleId
-    row_on: ui.StyleId
-    name: ui.StyleId
-    stamp: ui.StyleId
-    stamped: ui.StyleId
-    clip: ui.StyleId
-    app_kind: ui.StyleId
-    clip_kind: ui.StyleId
-    tile: ui.StyleId
-}
-
-pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let c = look_of(s.dark)
-    let root = v.style(ui.Style {
-        bg: .Some(c.panel), radius: 26.0, corners: .Squircle
-        border_w: 1.0, border: .Some(wash(c.panel, c.edge)), clip_children: true
-    })
-    v.key(.Hotkey { id: HOTKEY_ID }, ui.Mods {}, .Summon)
-    v.key(.Hotkey { id: CLIP_HOTKEY_ID }, ui.Mods {}, .SummonClips)
-    v.key(.Escape, ui.Mods {}, .Close)
-    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        // First, so it lies under everything; the root clips it to the rounded panel.
-        if !s.grain.is_none() {
-            v.image("grain", ui.Size { w: W, h: MAX_H }, s.grain)
-            v.decorative()
-        }
-        v.col("body", ui.Box { h: .Fill }) { mut v =>
-            if !s.open {
-                // Loads every icon while hidden: the first read of one can take over 100 ms.
-                for i in 0..s.apps.len() {
-                    v.icon("warm${i}", s.apps[i].path, ui.Size { w: 0.0, h: 0.0 }, ui.IconSpec { kind: .Prewarm })
-                }
-            }
-            draw_bar(s, c, mut v)
-            draw_list(s, c, mut v)
-            draw_foot(s, c, mut v)
-        }
-        if s.menu { draw_menu(s, c, mut v) }
-    }
-}
-
-/// What the empty search field says.
-fn State.ask(s: State) -> str {
-    if s.mode is .Clips { "Search the clipboard" } else if s.has_clips { "Search apps and clips" } else { "Open an app" }
-}
-
-priv fn draw_bar(s: State, c: Look, mut v: ui.View<Msg>) {
-    // An empty field shows its label in the text colour, so that is the muted one then.
-    let input = v.style(ui.Style {
-        font: ui.Font { letter_spacing: -0.23, ..ui.Font.sized(23.0, ui.FACE_REGULAR) }
-        color: .Some(if s.query.is_empty() { c.muted } else { c.ink })
-        caret_ink: .Some(c.red), bg: .Some(ui.Color.clear())
-        // The caret is as high as the field without its padding.
-        pad: ui.Insets.xy(0.0, 10.0)
-    })
-    // The drop is as wide as a row's icon, so the text starts where the names do.
-    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: ROW_GAP, pad: ui.Insets.xy(PAD + ROW_GAP, 0.0) }) { mut v =>
-        v.row("mark", ui.Box { w: .Fixed(LINE_H), justify: .Center }) { mut v => draw_drop(mut v, "drop", false) }
-        v.field("query", s.ask(), s.query, ui.FieldSpec { h: .Fixed(48.0), style: input }) { move q => Msg.Type(move q) }
-        // The field would take these first; an on_key placed right after it goes ahead of the
-        // field. Without a clip selected, Cmd-Backspace stays the field's own delete.
-        if s.selected() is .Some(.Clip(_)) { v.on_key(.Backspace, ui.Mods { cmd: true }, .Delete) }
-        if s.can_go_back() { v.on_input() { move e => if fresh_backspace(e.kind, e.mods) { .Send(.Back) } else { .Pass } } }
-        v.on_key(.Enter, ui.Mods { cmd: true }, .Reveal)
-        v.on_key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Menu)
-        v.on_key(.Up, ui.Mods {}, .Up)
-        v.on_key(.Down, ui.Mods {}, .Down)
-        v.on_key(.Enter, ui.Mods {}, .Go)
-        v.on_key(.Escape, ui.Mods {}, .Close)
-    }
-}
-
-priv fn draw_list(s: State, c: Look, mut v: ui.View<Msg>) {
-    let picked = wash(c.panel, c.picked)
-    let row = ui.Style { radius: 13.0, hover_bg: .Some(wash(c.panel, c.hover)), pad: ui.Insets.xy(ROW_GAP, ROW_PAD) }
-    let k = RowInk {
-        row: v.style(row)
-        row_on: v.style(ui.Style { bg: .Some(picked), hover_bg: .Some(picked), ..row })
-        name: v.style(inked(16.0, ui.FACE_MEDIUM, c.ink))
-        stamp: v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0) })
-        stamped: v.style(inked(16.0, ui.FACE_BOLD, c.stamp_ink))
-        clip: v.style(inked(CLIP_PT, s.mono, c.ink))
-        app_kind: v.style(inked(13.0, s.mono, c.red))
-        clip_kind: v.style(inked(13.0, s.mono, c.muted))
-        tile: v.style(ui.Style { bg: .Some(picked), radius: 6.0 })
-    }
-    let taught = s.taught()
-    v.col("list", ui.Box { h: .Fixed(s.list_height() + PAD), pad: ui.Insets { left: PAD, right: PAD, bottom: PAD } }) { mut v =>
-        let (from, to) = s.shown()
-        for i in from..to {
-            v.row_ix(i, ui.Box { h: .Fixed(s.row_height(i)), gap: ROW_GAP, style: if i == s.sel { k.row_on } else { k.row } }) { mut v =>
-                v.on_click(.Open(i))
-                match s.hits[i] {
-                    .App(a) => draw_app(s, a, taught == .Some(.App(a)), k, c.stamp, mut v)
-                    .Clip(n) => draw_clip(s, n, i == s.sel, k, c, mut v)
-                    .Answer => draw_answer(s.answer.clone() ?? "", k, c, mut v)
-                    .History => draw_history(s, taught == .Some(.History), k, c, mut v)
-                }
-            }
-        }
-        if s.hits.is_empty() { draw_none(s, c, mut v) }
-    }
-}
-
-priv fn draw_app(s: State, ix: u64, taught: bool, k: RowInk, stamp: ui.Color, mut v: ui.View<Msg>) {
-    let a: view App = s.apps[ix]
-    v.icon("icon", a.path, ui.Size { w: LINE_H, h: LINE_H }, ui.IconSpec { kind: .File, tint: .Native {} })
-    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        draw_name(a.name, matched(a, s.query), k, stamp, mut v)
-        if taught { draw_taught(mut v) }
-    }
-    draw_kind("App", k.app_kind, mut v)
-}
-
-/// The small drop behind the name of what was learned for the query.
-priv fn draw_taught(mut v: ui.View<Msg>) {
-    v.spacer("gap", .Fixed(ROW_GAP), .Fixed(1.0))
-    // Centred it would start at half a point and blur.
-    v.col("mark", ui.Box { w: .Hug, h: .Fixed(LINE_H), pad: ui.Insets { top: 5.0 } }) { mut v => draw_drop(mut v, "taught", true) }
-}
-
-/// The row that opens clipboard mode, marked like an app's.
-priv fn draw_history(s: State, taught: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
-    draw_tile("doc.on.clipboard", k, c, mut v)
-    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        draw_name(HISTORY, matched(history_app(), s.query), k, c.stamp, mut v)
-        if taught { draw_taught(mut v) }
-    }
-    draw_kind("Vein", k.app_kind, mut v)
-}
-
-/// A row's name with the letters in `hits` on stamps.
-priv fn draw_name(name: str, hits: Vec<Span>, k: RowInk, stamp: ui.Color, mut v: ui.View<Msg>) {
-    // The stamps need room beside the letters; a name that long is shown plain and cut.
-    let bold = ui.Font.sized(16.0, ui.FACE_BOLD)
-    let room = TEXT_W - 24.0 - 7.0 * hits.len().to_f32()
-    if v.measure_text(name, bold) > room {
-        v.text_box("name", name, .Fill, .Fixed(LINE_H), k.name)
-        return
-    }
-    let at: u64 = 0
-    for i in 0..hits.len() {
-        let h = hits[i]
-        if h.from > at { v.text("a${i}", name[at..h.from], k.name) }
-        v.row("b${i}", ui.Box { w: .Hug, style: k.stamp }) { mut v =>
-            let on = name[h.from..h.to]
-            draw_stamp(v.measure_text(on, bold) + 6.0, stamp, mut v)
-            v.text("on", on, k.stamped)
-        }
-        v.spacer("c${i}", .Fixed(1.0), .Fixed(1.0))
-        at = h.to
-    }
-    if at < name.len() { v.text("rest", name[at..name.len()], k.name) }
-}
-
-/// The block behind matched letters, `w` wide: like a cut-out of paper, a little hollow at the
-/// sides and with its corners set back, in half points.
-priv fn draw_stamp(w: f32, ink: ui.Color, mut v: ui.View<Msg>) {
-    let h: f32 = 19.0
-    for r in [
-        ui.Rect.new((w * 0.2).round(), 0.0, (w * 0.5).round(), h),
-        ui.Rect.new(0.5, 0.5, w - 1.0, h - 1.0),
-        ui.Rect.new(0.0, 1.0, w, 5.0),
-        ui.Rect.new(0.0, h - 6.0, w, 5.0)
-    ] {
-        let _ = v.paint_rect(ui.PaintRect { at: r, fill: ink })
-    }
-}
-
-/// A row's icon when it has no app's: a symbol on a tile, as large as an app icon looks. Those
-/// have a margin inside their 28 points.
-priv fn draw_tile(symbol: str, k: RowInk, c: Look, mut v: ui.View<Msg>) {
-    v.row("icon", ui.Box { w: .Fixed(LINE_H), h: .Fixed(LINE_H), align: .Center, justify: .Center }) { mut v =>
-        v.row("tile", ui.Box { w: .Fixed(23.0), h: .Fixed(23.0), align: .Center, justify: .Center, style: k.tile }) { mut v =>
-            v.icon("mark", symbol, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 12.0, tint: .Color { color: c.muted } })
-        }
-    }
-}
-
-/// The answer row: the result in the names' style, and what kind of row it is.
-priv fn draw_answer(text: str, k: RowInk, c: Look, mut v: ui.View<Msg>) {
-    draw_tile("equal", k, c, mut v)
-    v.row("text", ui.Box { w: .Fixed(TEXT_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        v.text_box("name", text, .Fill, .Fixed(LINE_H), k.name)
-    }
-    draw_kind("Answer", k.app_kind, mut v)
-}
-
-priv fn draw_clip(s: State, ix: u64, selected: bool, k: RowInk, c: Look, mut v: ui.View<Msg>) {
-    let clip: view Clip = s.clips.items[ix]
-    if app_named(s.apps, clip.app) is .Some(a) {
-        v.icon("icon", s.apps[a].path, ui.Size { w: LINE_H, h: LINE_H }, ui.IconSpec { kind: .File, tint: .Native {} })
-    } else {
-        draw_tile("doc.on.clipboard", k, c, mut v)
-    }
-    v.col("text", ui.Box { w: .Fixed(TEXT_W), pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
-        if selected {
-            let lines = s.clip_text(ix)
-            for i in 0..lines.len() { draw_line("l${i}", lines[i], k.clip, mut v) }
-        } else {
-            draw_line("l", ui.tokens.fit(clip_line(clip.text, CLIP_COLS + 1), CLIP_COLS, .Right), k.clip, mut v)
-        }
-    }
-    draw_kind("Clip ${clip_age(s.now, clip.at)}", k.clip_kind, mut v)
-}
-
-/// One line of clip text, cut if its letters are wider than usual.
-priv fn draw_line(key: str, text: str, style: ui.StyleId, mut v: ui.View<Msg>) {
-    v.row("${key}r", ui.Box { h: .Fixed(CLIP_LINE_H), align: .Center }) { mut v =>
-        v.text_box(key, text, .Fill, .Fixed(18.0), style)
-    }
-}
-
-priv fn draw_kind(text: str, style: ui.StyleId, mut v: ui.View<Msg>) {
-    v.row("kind", ui.Box { w: .Fixed(KIND_W), h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        v.text("kind", text, style)
-    }
-}
-
-/// The list without rows: nothing matches, nothing was copied yet, or no app was opened yet.
-priv fn draw_none(s: State, c: Look, mut v: ui.View<Msg>) {
-    let quiet = v.style(inked(16.0, ui.FACE_REGULAR, c.muted))
-    v.col("none", ui.Box { h: .Fixed(LIST_H - PAD), gap: 18.0, align: .Center, justify: .Center }) { mut v =>
-        if s.no_history() {
-            v.text("none", "Nothing copied yet", quiet)
-        } else if s.calc_query() {
-            v.text("none", "Type a calculation, like =12*4", quiet)
-        } else if !s.blank_query() {
-            draw_ascii_drop(mut v, "drop", s.tick, s.dark, s.mono_bold)
-            v.text("none", "Nothing matches", quiet)
-        }
-    }
-}
-
-/// A keycap, on the panel or on the menu.
-priv fn draw_cap(key: str, text: str, face: u8, c: Look, base: ui.Color, mut v: ui.View<Msg>) {
-    let box = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(wash(base, c.cap)) })
-    let ink = v.style(inked(13.0, face, c.ink))
-    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: box }) { mut v =>
-        v.text("cap", text, ink)
-    }
-}
-
-priv fn draw_foot(s: State, c: Look, mut v: ui.View<Msg>) {
-    let line = v.style(ui.Style { bg: .Some(wash(c.panel, c.edge)) })
-    let button = v.style(ui.Style { radius: 11.0, hover_bg: .Some(wash(c.panel, c.hover)), pad: ui.Insets.xy(10.0, 0.0) })
-    let ink = v.style(inked(14.0, ui.FACE_REGULAR, c.ink))
-    v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
-    v.row("foot", ui.Box { h: .Fixed(FOOT_H - 1.0), gap: 4.0, align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        let .Some(row) = s.selected() else { return }
-        v.row("go", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 8.0, align: .Center, style: button }) { mut v =>
-            v.on_click(.Open(s.sel))
-            v.text("verb", if row is .App(_) || row is .History { "Open" } else { "Copy" }, ink)
-            draw_cap("k", "↩", ui.FACE_REGULAR, c, c.panel, mut v)
-        }
-        v.row("more", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 5.0, align: .Center, style: button }) { mut v =>
-            v.on_click(.Menu)
-            v.text("verb", "Actions", ink)
-            v.spacer("gap", .Fixed(0.0), .Fixed(1.0))
-            draw_cap("k1", "⌘", s.mono, c, c.panel, mut v)
-            draw_cap("k2", "K", s.mono, c, c.panel, mut v)
-        }
-    }
-}
-
-/// The actions for the selected row, above the footer. The field keeps the keyboard; a click
-/// anywhere else closes the menu.
-priv fn draw_menu(s: State, c: Look, mut v: ui.View<Msg>) {
-    let over = v.style(ui.Style { overlay: true, blocks_input: false })
-    let box = v.style(ui.Style {
-        overlay: true, blocks_input: false, bg: .Some(c.menu), radius: 18.0
-        border_w: 1.0, border: .Some(wash(c.menu, c.edge)), pad: ui.Insets.all(7.0)
-        shadow_blur: 30.0, shadow_dy: 18.0, shadow_alpha: c.shadow
-    })
-    let title = v.style(inked(13.0, ui.FACE_REGULAR, c.muted))
-    let plain = v.style(inked(15.0, ui.FACE_REGULAR, c.ink))
-    let red = v.style(inked(15.0, ui.FACE_REGULAR, c.red))
-    let picked = wash(c.menu, c.picked)
-    let item = v.style(ui.Style { radius: 11.0, hover_bg: .Some(wash(c.menu, c.hover)) })
-    let item_on = v.style(ui.Style { radius: 11.0, bg: .Some(picked), hover_bg: .Some(picked) })
-    v.stack("over", ui.Box { h: .Fill, style: over }) { mut v =>
-        v.rect("away", ui.Box { h: .Fill })
-        v.on_click(.Menu)
-        v.decorative()
-        v.col("place", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 12.0, bottom: 60.0 } }) { mut v =>
-            v.col("menu", ui.Box { w: .Fixed(316.0), style: box }) { mut v =>
-                v.row("head", ui.Box { h: .Fixed(30.0), pad: ui.Insets.xy(11.0, 0.0), align: .Center }) { mut v =>
-                    v.text_box("title", s.menu_title(), .Fill, .Fixed(18.0), title)
-                }
-                let acts = s.acts()
-                for i in 0..acts.len() {
-                    let act = acts[i]
-                    v.row_ix(i, ui.Box { h: .Fixed(44.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: if i == s.act { item_on } else { item } }) { mut v =>
-                        v.on_click(.Pick(i))
-                        let danger = act is .Forget || act is .Delete
-                        v.text_box("what", s.act_text(act), .Fill, .Fixed(20.0), if danger { red } else { plain })
-                        if act is .Reveal || act is .Delete { draw_cap("cmd", "⌘", s.mono, c, c.menu, mut v) }
-                        if act is .Delete { draw_cap("key", "⌫", s.mono, c, c.menu, mut v) }
-                        if act is .Open || act is .Copy || act is .Reveal { draw_cap("key", "↩", ui.FACE_REGULAR, c, c.menu, mut v) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-priv fn State.menu_title(s: State) -> str {
-    match s.selected() {
-        .Some(.App(i)) => s.apps[i].name.clone()
-        .Some(.Clip(i)) => if s.clips.items[i].app.is_empty() { "Clip" } else { "Clip from ${s.clips.items[i].app}" }
-        .Some(.Answer) => "Answer"
-        .Some(.History) => HISTORY.clone()
-        .None => ""
-    }
-}
-
-priv fn State.act_text(s: State, act: Act) -> str {
-    match act {
-        .Open => "Open"
-        .Reveal => "Show in Finder"
-        .Forget => "Forget the pick for “${s.query.trim()}”"
-        .Copy => "Put on the clipboard"
-        .Delete => "Delete"
-    }
 }
