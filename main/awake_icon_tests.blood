@@ -13,7 +13,8 @@ test "the menu bar icon's rows are the panel's: change both or neither" {
             let t = line.trim()
             if t.starts_with("};") { break }
             if !t.starts_with("\"") { continue }
-            native.push(t[1..13].clone())
+            assert t.ends_with("\",")
+            native.push(t[1..t.len() - 2].clone())
             n += 1
         }
         assert n == 17

@@ -313,7 +313,7 @@ static const char *const AWAKE_ROWS[17] = {
 static NSImage *awake_icon_image(void) {
     NSImage *img = [NSImage imageWithSize:NSMakeSize(12, 17) flipped:YES
                            drawingHandler:^BOOL(NSRect dst) {
-        (void)dst;
+        [NSGraphicsContext saveGraphicsState];
         [[NSGraphicsContext currentContext] setShouldAntialias:NO];
         [[NSColor blackColor] setFill];
         for (int y = 0; y < 17; y++) {
@@ -322,9 +322,10 @@ static NSImage *awake_icon_image(void) {
                 if (AWAKE_ROWS[y][x] != '#') { x++; continue; }
                 int x0 = x;
                 while (x < 12 && AWAKE_ROWS[y][x] == '#') x++;
-                NSRectFill(NSMakeRect(x0, y, x - x0, 1));
+                NSRectFill(NSMakeRect(dst.origin.x + x0, dst.origin.y + y, x - x0, 1));
             }
         }
+        [NSGraphicsContext restoreGraphicsState];
         return YES;
     }];
     img.template = YES;

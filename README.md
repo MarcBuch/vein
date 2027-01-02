@@ -37,7 +37,7 @@ and Escape closes only the menu. Two of its actions also have keys that work wit
 |---|---|---|
 | Open | an app | Enter |
 | Show in Finder | an app | Cmd-Enter |
-| Start / Stop | Caffeinate | Enter |
+| Keep the Mac awake / Let the Mac sleep | Caffeinate | Enter |
 | Forget the pick for what you typed | what you taught Vein for it | |
 | Put on the clipboard | a clip or an answer | Enter |
 | Delete | a clip | Cmd-Backspace |

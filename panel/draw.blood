@@ -243,7 +243,8 @@ priv fn draw_tile(mark: TileMark, k: RowInk, c: Look, mut v: ui.View<Msg>) {
             match mark {
                 .Symbol { name } => v.icon("mark", name, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 12.0, tint: .Color { color: c.muted } })
                 // Centred in the tile and the line, the drop would start at y 5.5: the box is one
-                // point higher than the drop, so that it starts at 5 and every dot is on a point.
+                // point higher than the drop (starting at y 5), and `rise` puts the drop at y 6 so
+                // every dot is on a whole point.
                 .Awake => draw_awake_drop(mut v, "mark", c.muted, 1.0)
             }
         }
@@ -389,7 +390,7 @@ priv fn State.menu_title(s: State) -> str {
 }
 
 /// The footer's word for what Enter does on `row`.
-priv fn State.verb(s: State, row: Row) -> str {
+fn State.verb(s: State, row: Row) -> str {
     match row {
         .App(_) | .History => "Open"
         .Caffeine => if s.awake { "Stop" } else { "Start" }
@@ -397,7 +398,7 @@ priv fn State.verb(s: State, row: Row) -> str {
     }
 }
 
-priv fn State.act_text(s: State, act: Act) -> str {
+fn State.act_text(s: State, act: Act) -> str {
     match act {
         .Open => "Open"
         .Reveal => "Show in Finder"

@@ -470,3 +470,10 @@ test "a learned app for caf goes ahead of caffeinate, and rows past the limit ar
     t.refresh()
     assert t.hits == [.App(0), .Caffeine]
 }
+
+test "caffeinate's footer and menu wording follow whether it is running" {
+    let s = State { apps: some_apps(), awake: false }
+    assert s.verb(.Caffeine) == "Start" && s.act_text(.Toggle) == "Keep the Mac awake"
+    s.awake = true
+    assert s.verb(.Caffeine) == "Stop" && s.act_text(.Toggle) == "Let the Mac sleep"
+}

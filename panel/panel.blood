@@ -153,11 +153,7 @@ priv fn State.find_named(s: State, limit: u64) -> Vec<Row> {
     if place_in(apps, s.apps, caffeine_app(), s.picks, s.query, CAFFEINE_SURE) is .Some(at) {
         extras.push(Extra { row: .Caffeine, at })
     }
-    if extras.len() == 2 && s.extra_before(extras[1], extras[0]) {
-        let first = extras[0]
-        extras[0] = extras[1]
-        extras[1] = first
-    }
+    extras.sort_by { a, b => s.compare_extra(a, b) }
     // Each one goes in after the extras ahead of it.
     for k in 0..extras.len() {
         out.insert(extras[k].at + k, extras[k].row) catch { std.NotFound => out.push(extras[k].row) }
@@ -166,21 +162,27 @@ priv fn State.find_named(s: State, limit: u64) -> Vec<Row> {
     out
 }
 
-/// Whether `a` goes ahead of `b`: the lower place among the apps; at the same place the one learned
-/// for the query, for a blank query the more recent, otherwise the shorter name.
-priv fn State.extra_before(s: State, a: Extra, b: Extra) -> bool {
-    if a.at != b.at { return a.at < b.at }
-    let pa = s.extra_app(a.row)
-    let pb = s.extra_app(b.row)
+/// Order between two extra rows: the lower place among the apps; at the same place, for a blank
+/// query the more recent, otherwise the one learned for the query, then shorter name and alphabet.
+priv fn State.compare_extra(s: State, a: Extra, b: Extra) -> Ordering {
+    if a.at != b.at { return a.at.cmp(b.at) }
+    let pa = extra_app(a.row)
+    let pb = extra_app(b.row)
     let q = normal(s.query)
-    if q.is_empty() { return s.recency(pa.path) < s.recency(pb.path) }
+    if q.is_empty() { return s.recency(pa.path).cmp(s.recency(pb.path)) }
     let learned = s.picks.learned(q) ?? ""
-    if pa.path == learned { return true }
-    if pb.path == learned { return false }
-    pa.lower.len() <= pb.lower.len()
+    if pa.path == learned { return .Less }
+    if pb.path == learned { return .Greater }
+    by_name(pa, pb)
 }
 
-priv fn State.extra_app(s: State, row: Row) -> App { if row is .History { history_app() } else { caffeine_app() } }
+priv fn extra_app(row: Row) -> App {
+    match row {
+        .History => history_app()
+        .Caffeine => caffeine_app()
+        .App(_) | .Clip(_) | .Answer => App.new("", "")
+    }
+}
 
 /// How far down `picks.recent` a path is; not in it is last.
 priv fn State.recency(s: State, path: str) -> u64 {

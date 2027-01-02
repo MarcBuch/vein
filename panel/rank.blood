@@ -177,7 +177,7 @@ pub fn search(apps: [App], picks: Picks, query: str, limit: u64) -> Vec<u64> {
 }
 
 /// The order within a tier: the shorter name, then the alphabet.
-priv fn by_name(a: App, b: App) -> Ordering {
+fn by_name(a: App, b: App) -> Ordering {
     if a.lower.len() != b.lower.len() { return a.lower.len().cmp(b.lower.len()) }
     let names = a.lower.cmp(b.lower)
     if names is .Equal { a.path.cmp(b.path) } else { names }
